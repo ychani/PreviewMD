@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 
 ## [Unreleased]
 
+## [0.5.3] — 2026-12-04
+
 ### Changed
 - The Get Univocal button now opens a Univocal link made for PreviewMD, so we can see how many people find Univocal from inside the app.
 
