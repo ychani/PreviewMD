@@ -1,5 +1,5 @@
 #!/bin/bash
-# The update path, 0.4.0 → this build, on the oldest macOS we can test, in
+# The update path, the last release → this build, on the oldest macOS we can test, in
 # throwaway Tart VMs.
 #
 #   tools/test-old-macos-update.sh [ventura|sonoma|sequoia|all] [dmg|brew]
@@ -47,8 +47,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
-OLD_VERSION=0.4.0
-OLD_SHA=98681440cbf57bb042e8fdfecf2cc48c80845d9dbaadbacdc15a2aa827677d7f
+OLD_VERSION=0.5.2
+OLD_SHA=8e9b72c4a3773ea2ebe849ed3618a7d8eee8d7761f646181bd02e493901de253
 OLD_URL="https://github.com/ychani/PreviewMD/releases/download/v$OLD_VERSION/PreviewMD-$OLD_VERSION.dmg"
 QL_ID=com.narnarlabs.previewmd.quicklook
 
