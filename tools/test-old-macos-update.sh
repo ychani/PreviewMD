@@ -3,7 +3,7 @@
 # throwaway Tart VMs.
 #
 #   tools/test-old-macos-update.sh [ventura|sonoma|sequoia|all] [dmg|brew]
-#                                  [--new-dmg PATH] [--old-dmg PATH] [--pull] [--keep] [--gui]
+#                                  [--new-dmg PATH] [--commit SHA] [--old-dmg PATH] [--pull] [--keep] [--gui]
 #
 #   os:   ventura (13, the minimum), sonoma (14), sequoia (15), or all (the
 #         default): every one whose base image is on this Mac, the rest skipped.
@@ -16,6 +16,11 @@
 #         `make notarize`). Without it the script builds this checkout (arm64,
 #         ad-hoc signed) into a DMG of its own; if packaging/Info.plist still
 #         says 0.4.0, that build is stamped 0.4.1 so there is an update to take.
+#   --commit: the origin/develop commit being released. The new app must
+#         record it as its build commit (PMDBuildCommit in its Info.plist,
+#         stamped by `make app`). Without --new-dmg it defaults to this
+#         checkout's commit; with --new-dmg and no --commit the commit is only
+#         reported.
 #   --old-dmg: the 0.4.0 DMG. Default dist/PreviewMD-0.4.0.dmg, else downloaded
 #         from the GitHub release; either way it must match the cask's sha256.
 #   --keep keeps each VM afterwards; --gui shows its screen.
@@ -53,8 +58,8 @@ OLD_URL="https://github.com/ychani/PreviewMD/releases/download/v$OLD_VERSION/Pre
 QL_ID=com.narnarlabs.previewmd.quicklook
 
 ALL_OSES=(ventura sonoma sequoia)
-OSES=() FLOWS=() NAMED=0 PULL=0 KEEP=0 GUI=0 NEW_DMG="" OLD_DMG=""
-usage() { echo "usage: $0 [ventura|sonoma|sequoia|all] [dmg|brew] [--new-dmg PATH] [--old-dmg PATH] [--pull] [--keep] [--gui]" >&2; exit 2; }
+OSES=() FLOWS=() NAMED=0 PULL=0 KEEP=0 GUI=0 NEW_DMG="" OLD_DMG="" WANT_COMMIT=""
+usage() { echo "usage: $0 [ventura|sonoma|sequoia|all] [dmg|brew] [--new-dmg PATH] [--commit SHA] [--old-dmg PATH] [--pull] [--keep] [--gui]" >&2; exit 2; }
 while (( $# )); do
     case "$1" in
         ventura|sonoma|sequoia) OSES+=("$1"); NAMED=1 ;;
@@ -62,6 +67,7 @@ while (( $# )); do
         dmg|brew) FLOWS+=("$1") ;;
         --new-dmg) shift; NEW_DMG="${1:-}"; [[ -n "$NEW_DMG" ]] || usage ;;
         --old-dmg) shift; OLD_DMG="${1:-}"; [[ -n "$OLD_DMG" ]] || usage ;;
+        --commit) shift; WANT_COMMIT="${1:-}"; [[ -n "$WANT_COMMIT" ]] || usage ;;
         --pull) PULL=1 ;;
         --keep) KEEP=1 ;;
         --gui) GUI=1 ;;
@@ -160,6 +166,11 @@ check_version() {
         ql=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/PlugIns/PreviewMD-QL.appex/Contents/Info.plist")
         [ "$have ($build)" = "'"$v ($b)"'" ] || { echo "app is $have ($build)"; exit 1; }
         [ "$ql" = "'"$v"'" ] || { echo "its Quick Look extension is $ql"; exit 1; }
+        if [ "'"$p"'" = new ]; then
+            c=$(/usr/libexec/PlistBuddy -c "Print PMDBuildCommit" "$APP/Contents/Info.plist" 2>/dev/null)
+            [ "$c" = "'"$NEW_COMMIT"'" ] || { echo "app records build commit ${c:-(none)}, the new DMG has '"$NEW_COMMIT"'"; exit 1; }
+            echo "NOTE: built from commit $c"
+        fi
         codesign --verify --deep --strict "$APP" || exit 1
         echo "NOTE: signed by $(codesign -dv "$APP" 2>&1 | sed -n "s/^Authority=//p" | head -1 | grep . || echo "ad-hoc (no Developer ID)")"'
 
@@ -345,11 +356,14 @@ cask_for() {   # cask_for <version> <sha256> <dmg file in the guest>
         -e "s|^(  url ).*|\1\"file:///Users/admin/pmd/$3\"|" packaging/homebrew/previewmd.rb
 }
 plist_of() { /usr/libexec/PlistBuddy -c "Print $2" "$1/Contents/Info.plist"; }
-# Prints a DMG's PreviewMD.app version and build: "<version> <build>".
+# Prints a DMG's PreviewMD.app version, build and build commit:
+# "<version> <build> <commit>" (commit "-" if the app records none, as 0.5.3
+# and older don't).
 dmg_version() {
     local m; m=$(mktemp -d)
     hdiutil attach -nobrowse -readonly -mountpoint "$m" "$1" >/dev/null || return 1
-    echo "$(plist_of "$m/PreviewMD.app" CFBundleShortVersionString) $(plist_of "$m/PreviewMD.app" CFBundleVersion)"
+    echo "$(plist_of "$m/PreviewMD.app" CFBundleShortVersionString) $(plist_of "$m/PreviewMD.app" CFBundleVersion)" \
+         "$(plist_of "$m/PreviewMD.app" PMDBuildCommit 2>/dev/null || echo -)"
     hdiutil detach -quiet "$m"
 }
 
@@ -395,10 +409,19 @@ fi
 failed "new DMG built from this checkout" && BLOCKED=1
 failed "new DMG: $(basename "$NEW_DMG")" && BLOCKED=1
 
-OLD_BUILD="" NEW_VERSION="" NEW_BUILD=""
+OLD_BUILD="" NEW_VERSION="" NEW_BUILD="" NEW_COMMIT=""
 if (( ! BLOCKED )); then
-    read -r _ OLD_BUILD < <(dmg_version "$WORK/stage/old.dmg")
-    read -r NEW_VERSION NEW_BUILD < <(dmg_version "$WORK/stage/new.dmg")
+    read -r _ OLD_BUILD _ < <(dmg_version "$WORK/stage/old.dmg")
+    read -r NEW_VERSION NEW_BUILD NEW_COMMIT < <(dmg_version "$WORK/stage/new.dmg")
+    # The release package check: the packaged app must say which commit it was
+    # built from, and it must be the one being released.
+    [[ -z "$WANT_COMMIT" && -z "$NEW_DMG" ]] && WANT_COMMIT=$(make -s --no-print-directory print-build-commit)
+    step "new DMG records its build commit${WANT_COMMIT:+ $WANT_COMMIT}" bash -c '
+        [ "$1" != - ] || { echo "the new app has no PMDBuildCommit in its Info.plist"; exit 1; }
+        echo "NOTE: built from commit $1"
+        [ -z "$2" ] || [ "$1" = "$2" ] || { echo "the new app was built from $1, not $2"; exit 1; }' \
+        _ "$NEW_COMMIT" "$WANT_COMMIT"
+    failed "new DMG records its build commit${WANT_COMMIT:+ $WANT_COMMIT}" && BLOCKED=1
     step "new DMG is newer: $OLD_VERSION ($OLD_BUILD) → $NEW_VERSION ($NEW_BUILD)" bash -c '
         IFS=. read -ra a <<< "$1"; IFS=. read -ra b <<< "$3"
         newer=0

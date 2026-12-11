@@ -183,6 +183,10 @@ make app SIGN_IDENTITY=- DEVELOPER_ID= >/dev/null
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist"; }
 [ "$(plist CFBundleShortVersionString)" = "$VERSION" ] || die "$APP is not version $VERSION"
 [ "$(plist CFBundleIdentifier)" = com.narnarlabs.previewmd ] || die "unexpected bundle id $(plist CFBundleIdentifier)"
+# The commit stamped into the bundle (NAR-1056): what the release package
+# check reads back from the packaged app.
+[ "$(plist PMDBuildCommit 2>/dev/null)" = "$COMMIT" ] \
+    || die "$APP records build commit '$(plist PMDBuildCommit 2>/dev/null)', not $COMMIT"
 [ "$(stat -f %m "$APP/Contents/MacOS/$APP_NAME")" -ge "$BUILD_START" ] || die "$APP was not rebuilt by this run"
 # The bundle must hold this build's binary, not a leftover from an older
 # build folder: 0.5.1 shipped a Nov 1 binary that way (NAR-738).

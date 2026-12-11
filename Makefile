@@ -35,6 +35,11 @@ LEGACY_BUNDLE_ID  := com.preview-md.app
 
 VERSION           := $(shell /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' packaging/Info.plist)
 BUILD_NUMBER      ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
+# The commit the app is built from, stored in its Info.plist as PMDBuildCommit
+# so a packaged app can be traced back to its source (release package check 1).
+# "-dirty" when the checkout has uncommitted changes; "unknown" outside git.
+BUILD_COMMIT      ?= $(shell c=$$(git rev-parse HEAD 2>/dev/null) || c=unknown; \
+                       [ "$$c" = unknown ] || [ -z "$$(git status --porcelain 2>/dev/null)" ] || c=$$c-dirty; echo $$c)
 DMG               := $(DIST_DIR)/$(APP_NAME)-$(VERSION).dmg
 APP_ZIP           := $(DIST_DIR)/$(APP_NAME)-$(VERSION)-notarize.zip
 DMG_STAGING       := $(DIST_DIR)/dmg-staging
@@ -55,7 +60,7 @@ endif
 CODESIGN          := codesign --sign "$(SIGN_IDENTITY)" --force --options runtime $(TIMESTAMP_FLAG)
 
 .PHONY: all build test test-old-macos test-old-macos-first-run test-old-macos-update run app appex sign clean install-ql \
-        check-notary notarize-app dmg notarize release-notes release ship
+        check-notary notarize-app dmg notarize release-notes release ship print-build-commit
 
 all: app
 
@@ -84,14 +89,19 @@ app: build
 	cp $(BUILD_DIR)/$(APP_NAME) $(MACOS_DIR)/$(APP_NAME)
 	cp -R $(BUILD_DIR)/$(RESOURCE_BUNDLE) $(RESOURCES_DIR)/
 	cp packaging/Info.plist $(CONTENTS)/Info.plist
-	/usr/libexec/PlistBuddy -c 'Set :CFBundleVersion $(BUILD_NUMBER)' $(CONTENTS)/Info.plist
+	/usr/libexec/PlistBuddy -c 'Set :CFBundleVersion $(BUILD_NUMBER)' \
+		-c 'Add :PMDBuildCommit string $(BUILD_COMMIT)' $(CONTENTS)/Info.plist
 	cp packaging/AppIcon.icns $(RESOURCES_DIR)/AppIcon.icns
 	printf 'APPL????' > $(CONTENTS)/PkgInfo
 	$(assemble_appex)
 	$(CODESIGN) --entitlements packaging/QL-entitlements.plist "$(APPEX_DIR)"
 	$(CODESIGN) "$(APP_DIR)"
 	codesign --verify --deep --strict --verbose=2 "$(APP_DIR)"
-	@echo "Built $(APP_DIR) ($(VERSION) build $(BUILD_NUMBER), signed: $(SIGN_IDENTITY))"
+	@echo "Built $(APP_DIR) ($(VERSION) build $(BUILD_NUMBER), commit $(BUILD_COMMIT), signed: $(SIGN_IDENTITY))"
+
+# What `make app` would stamp as PMDBuildCommit (used by the VM update test).
+print-build-commit:
+	@echo $(BUILD_COMMIT)
 
 # Assemble only the .appex into an existing dist/ app (unsigned; `make app` signs).
 appex: build
