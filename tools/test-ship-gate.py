@@ -3,8 +3,7 @@
 copy: no draft and no release unless Product QA cleared the release notes.
 
 Real: ship.sh, release-notes-gate.py. Stand-ins: the outbox, Paperclip (a local
-server), the first-open VM, the
-signing check, Gatekeeper, make, and gh, which only writes down
+server), the first-open VM, the Read Aloud VM, the signing check, Gatekeeper, make, and gh, which only writes down
 what it was asked. No VM, no network, no upload. Takes a few seconds:
 
   /usr/bin/python3 -I tools/test-ship-gate.py
@@ -42,7 +41,7 @@ def replaced(name, *pairs):
     return s
 
 
-def ship(name, arg, want, result="PASS", by=QA, entry=ENTRY, body=ENTRY):
+def ship(name, arg, want, result="PASS", by=QA, entry=ENTRY, body=ENTRY, aloud=0):
     """want: None if gh must get its write, else what the refusal must say."""
     with tempfile.TemporaryDirectory() as d:
         t = Path(d).resolve()
@@ -53,6 +52,7 @@ def ship(name, arg, want, result="PASS", by=QA, entry=ENTRY, body=ENTRY):
         script(repo / "tools/release-notes-gate.py", replaced("tools/release-notes-gate.py",
                ('HOME / "Library/Application Support/PreviewMD release checks/release-notes"', f"Path({str(links)!r})")))
         script(repo / "scripts/first-open-gate.sh", "#!/bin/bash\n")
+        script(repo / "tools/check-read-aloud.py", f"#!/bin/bash\nexit {aloud}\n")
         (repo / "tools/check-signing.py").write_text("")
         (repo / "packaging").mkdir()
         (repo / "packaging/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": V}))
@@ -106,6 +106,8 @@ if __name__ == "__main__":
     for arg in ("--publish-only", "--publish-draft"):
         ok += [
             ship("all cleared", arg, None),
+            ship("Read Aloud failed", arg, "Read Aloud", aloud=1),
+            ship("Read Aloud not tested", arg, "Read Aloud", aloud=3),
             ship("no result", arg, "no result from Product QA", result=None),
             ship("FAIL", arg, "result is FAIL", result="FAIL"),
             ship("NOT CLEARED", arg, "NOT CLEARED: Univocal", result="NOT CLEARED: Univocal"),

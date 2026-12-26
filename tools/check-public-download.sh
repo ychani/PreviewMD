@@ -1,9 +1,11 @@
 #!/bin/bash
 # Opens the PreviewMD that people can download right now, as a new user would:
 # the latest GitHub release's DMG, and the Homebrew cask, each in its own clean
-# macOS 13 VM (tools/test-old-macos.sh). After every release and once a week.
+# macOS 13 VM (tools/test-old-macos.sh). And its Read Aloud with the public
+# Univocal, in a macOS 14 VM (tools/check-read-aloud.py): either app's release
+# can break that. After every release and once a week.
 #
-#   tools/check-public-download.sh [dmg|brew]    both by default
+#   tools/check-public-download.sh [dmg|brew|read-aloud]    all by default
 #
 # Before any VM: the DMG must be the file the release signer made, and the cask
 # must name the same version and sha256. The weekly routine in Paperclip reads
@@ -17,8 +19,8 @@ ROOT="$PWD"
 REPO=ychani/PreviewMD
 OUTBOX=/Users/Shared/narnar-release/outbox/previewmd
 OS=ventura
-FLOWS=(dmg brew)
-case "${1:-}" in "") ;; dmg|brew) FLOWS=("$1") ;; *) echo "usage: $0 [dmg|brew]" >&2; exit 2 ;; esac
+FLOWS=(dmg brew read-aloud)
+case "${1:-}" in "") ;; dmg|brew|read-aloud) FLOWS=("$1") ;; *) echo "usage: $0 [dmg|brew|read-aloud]" >&2; exit 2 ;; esac
 
 WORK="$ROOT/build/public-download/$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$WORK/download"
@@ -46,11 +48,12 @@ cask() { sed -n "s/^  $1 \"\(.*\)\"/\1/p" "$WORK/download/previewmd.rb"; }
 [ "$(cask version) $(cask sha256)" = "$VERSION $SHA" ] \
     || quit 1 "FAIL: the Homebrew cask has $(cask version) $(cask sha256)"
 
-one() {   # one dmg|brew: 0 pass, 1 app failed, 3 not tested
+one() {   # one dmg|brew|read-aloud: 0 pass, 1 app failed, 3 not tested
     local flow="$1" try rc args=(--brew)
     [ "$flow" = brew ] || args=(--dmg "$DMG")
     for try in 1 2; do
-        PREVIEWMD_VM_WORK="$WORK/$flow" tools/test-old-macos.sh "$OS" --pull "${args[@]}" >"$WORK/$flow.log" 2>&1
+        if [ "$flow" = read-aloud ]; then tools/check-read-aloud.py "$DMG" >"$WORK/$flow.log" 2>&1
+        else PREVIEWMD_VM_WORK="$WORK/$flow" tools/test-old-macos.sh "$OS" --pull "${args[@]}" >"$WORK/$flow.log" 2>&1; fi
         rc=$?
         [ "$rc" = 0 ] || [ "$rc" = 1 ] && break
     done

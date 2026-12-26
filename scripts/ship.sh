@@ -21,7 +21,9 @@
 #
 # Before a draft is created, the exact signed DMG is opened as a new user would
 # in a clean macOS 13 VM (scripts/first-open-gate.sh). Without that pass there
-# is no draft, and --publish-draft refuses a draft whose DMG has no pass.
+# is no draft, and --publish-draft refuses a draft whose DMG has no pass. The
+# same goes for Read Aloud with the public Univocal, in a clean macOS 14 VM
+# (tools/check-read-aloud.py).
 # Publish drafts only this way, not on github.com: GitHub cannot check it.
 #
 # Builds from a clean develop (or a release tag on origin/develop), at the
@@ -103,6 +105,8 @@ publish() {
     say "Opening the signed DMG as a new user (macOS 13 VM)"
     scripts/first-open-gate.sh run "$OB/$DMG_NAME" || die "the first-open gate did not pass: nothing was uploaded"
     scripts/first-open-gate.sh check "$OB/$DMG_NAME" || die "no first-open pass on record: nothing was uploaded"
+    say "Read Aloud with the public Univocal (macOS 14 VM)"
+    tools/check-read-aloud.py "$OB/$DMG_NAME" || die "Read Aloud did not pass: nothing was uploaded"
     say "Creating the draft GitHub release v$VERSION"
     make release-notes >/dev/null
     gh release create "v$VERSION" "$OB/$DMG_NAME" --draft \
@@ -132,6 +136,8 @@ publish_draft() {
         --expected packaging/signing-expected.json || die "the signing is not what the expected list says (above): not published"
     scripts/first-open-gate.sh check "$tmp/$DMG_NAME" \
         || die "the draft's DMG has no first-open pass: not published. Run scripts/first-open-gate.sh run $OB/$DMG_NAME"
+    tools/check-read-aloud.py --check "$tmp/$DMG_NAME" \
+        || die "the draft's DMG has no Read Aloud pass: not published. Run tools/check-read-aloud.py $OB/$DMG_NAME"
     # The notes on the draft are what people read: they must be the cleared ones.
     gh release view "v$VERSION" --json body --jq .body >"$tmp/notes.md" || die "could not read the draft's notes"
     /usr/bin/python3 -I tools/release-notes-gate.py check --notes "$tmp/notes.md" "$tmp/$DMG_NAME" \
