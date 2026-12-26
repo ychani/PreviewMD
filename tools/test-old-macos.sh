@@ -155,6 +155,20 @@ seen() {
     return $bad
 }
 
+# look <flow> <name> <text>...: photographs the screen until it shows every
+# text, up to 30 s: a VM's first web view takes a while on a busy Mac. The
+# last picture is the one kept, and judged.
+look() {
+    local flow="$1" name="$2" start=$SECONDS out; shift 2
+    while :; do
+        out=$(guest "shot $flow $name") || { echo "no screenshot: $out"; return 1; }
+        seen "$flow/$name.png" "$@" >/dev/null && break
+        (( SECONDS - start < 30 )) || { echo "$out"; echo "still not right after 30 s:"; seen "$flow/$name.png" "$@"; return 1; }
+        sleep 1
+    done
+    echo "$out, right after $((SECONDS - start)) s"
+}
+
 # Bounded, so a prompt nobody can click fails the step instead of hanging.
 guest() { perl -e 'alarm shift; exec @ARGV' "${GUEST_SECONDS:-180}" tart exec "$VM" /bin/bash -c "$GUEST_LIB
 OUT_OS=\"\$O/$OS\"; cd \"\$OUT_OS\" || exit 1
@@ -346,8 +360,8 @@ launch_steps() {
         pgrep -x PreviewMD >/tmp/pmd-first.pid
         n=$(titles | wc -l | tr -d " ")
         [ "$n" = 1 ] || { echo "expected one window, found $n: [$(titles | paste -sd "|" -)]"; exit 1; }
-        sleep 2; shot launch 1-empty-window' || return 1
-    seen launch/1-empty-window.png "No file open" "Open a Markdown file or folder to get started" || return 1
+        true' || return 1
+    look launch 1-empty-window "No file open" "Open a Markdown file or folder to get started" || return 1
     guest alive
 }
 
@@ -358,9 +372,9 @@ open_file_steps() {
     guest '
         open -a "$APP" "$FX/sample.md" || exit 1
         wait_title sample.md || exit 1
-        sleep 3; shot open-file 1-sample-rendered' || return 1
+        true' || return 1
     # Rendered: the heading and bold text without their Markdown marks.
-    seen open-file/1-sample-rendered.png "First-run check" "Rendered bold text" "Fenced code stays monospaced" || return 1
+    look open-file 1-sample-rendered "First-run check" "Rendered bold text" "Fenced code stays monospaced" || return 1
     local raw; raw=$(ocr open-file/1-sample-rendered.png | grep -E "^#|\*\*")
     [ -z "$raw" ] || { echo "raw Markdown on screen: $raw"; return 1; }
     guest '
@@ -376,10 +390,10 @@ open_folder_steps() {
     guest '
         open -a "$APP" "$FX/notes" || exit 1
         wait_title alpha.md || exit 1
-        sleep 3; shot open-folder 1-folder-open' || return 1
+        true' || return 1
     # The sidebar lists the folder (names without .md); the first file is
     # selected and rendered.
-    seen open-folder/1-folder-open.png "notes" "guides" "alpha.md" "beta" "Alpha note heading" || return 1
+    look open-folder 1-folder-open "notes" "guides" "alpha.md" "beta" "Alpha note heading" || return 1
     guest '
         defaults read com.narnarlabs.previewmd WorkspaceRootBookmarks >/dev/null 2>&1 \
             || { echo "the folder was not saved as the workspace"; exit 1; }
@@ -404,18 +418,17 @@ quicklook_steps() {
         pkill -x PreviewMD; sleep 1
         log stream --level info --predicate "subsystem == \"com.narnarlabs.previewmd.quicklook\"" >ql.log 2>&1 &
         LP=$!; sleep 2
-        qlmanage -p "$FX/sample.md" >qlmanage.log 2>&1 &
-        QP=$!
+        nohup qlmanage -p "$FX/sample.md" >qlmanage.log 2>&1 </dev/null &
         ok=0
         for _ in $(seq 40); do grep -q "providePreview: rendered [0-9]* bytes of HTML" ql.log && { ok=1; break; }; sleep 0.5; done
-        sleep 3; shot quicklook 1-sample-preview
-        kill $QP $LP 2>/dev/null; wait $QP $LP 2>/dev/null
-        mv ql.log qlmanage.log quicklook/ 2>/dev/null
+        kill $LP 2>/dev/null; wait $LP 2>/dev/null
+        mkdir -p quicklook; mv ql.log qlmanage.log quicklook/ 2>/dev/null
         (( ok )) || { echo "PreviewMD-QL never rendered sample.md; its log:"; cat quicklook/ql.log; exit 1; }
         grep -q "providePreview: sample.md" quicklook/ql.log || { echo "the render was not of sample.md"; exit 1; }
         grep "rendered" quicklook/ql.log | sed "s/.*providePreview: /NOTE: PreviewMD-QL /"' || return 1
-    seen quicklook/1-sample-preview.png "First-run check" "Rendered bold text" || return 1
+    look quicklook 1-sample-preview "First-run check" "Rendered bold text" || return 1
     guest '
+        pkill -f "qlmanage -p"
         c=$(crashes); [ -z "$c" ] || { echo "crash report: $c"; exit 1; }'
 }
 
