@@ -36,7 +36,7 @@ DMG="$WORK/download/PreviewMD-$VERSION.dmg"
 fetch "$DMG" "https://github.com/$REPO/releases/download/v$VERSION/PreviewMD-$VERSION.dmg" \
     || quit 1 "FAIL: PreviewMD-$VERSION.dmg does not download"
 SHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
-signed="$(awk -v f="PreviewMD-$VERSION.dmg" '$2 == f || $2 == "*" f {print $1}' "$OUTBOX/$VERSION/SHA256SUMS" 2>/dev/null)"
+signed="$(awk -v f="PreviewMD-$VERSION.dmg" '{sub(/^\*?(\.\/)?/, "", $2)} $2 == f {print $1}' "$OUTBOX/$VERSION/SHA256SUMS" 2>/dev/null)"
 [ -n "$signed" ] || quit 3 "NOT TESTED: no signer checksum for $VERSION in $OUTBOX"
 [ "$SHA" = "$signed" ] || quit 1 "FAIL: the public DMG is not the signed one ($signed)"
 
