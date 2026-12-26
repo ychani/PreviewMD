@@ -5,8 +5,8 @@
 #                           [--dmg PATH [--not-notarized] | --brew]
 #
 #   os: ventura (13, the minimum), sonoma (14), sequoia (15), or all (the
-#   default). An OS whose image is not on this Mac is skipped, unless named:
-#   then it fails. --pull fetches a missing image (~25 GB each, once).
+#   default: those three). tahoe (26) runs only when named. An OS whose image
+#   is not on this Mac is skipped, unless named: then it fails. --pull fetches a missing image (~25 GB each, once).
 #   --keep keeps each VM afterwards; --gui shows its screen.
 #   PREVIEWMD_APP=<path to PreviewMD.app> tests that bundle (a signed or
 #   notarized release build) instead of building one.
@@ -17,6 +17,9 @@
 #   (`brew install --cask ychani/tap/previewmd`) and opens it the same way.
 #   scripts/first-open-gate.sh and tools/check-public-download.sh use these.
 #   PREVIEWMD_VM_WORK=<folder> replaces build/old-macos.
+#
+#   PREVIEWMD_FLOWS="launch read_aloud" runs only those flows, while working on
+#   one; not with a download (--dmg, --brew), where every flow must run.
 #
 #   Exit: 0 all passed, 1 the app failed, 2 wrong usage, 3 the first failure
 #   was the test's own (no image, no VM slot, no boot, no network), so the app
@@ -43,6 +46,12 @@
 #               extension logs its render and the panel shows the HTML. (Not
 #               `qlmanage -t`: PreviewMD has no thumbnail extension, so that
 #               draws macOS's plain-text thumbnail and never calls ours.)
+#   read-aloud  without Univocal, and with one too old, the toolbar button is a
+#               speaker with the words "Read Aloud", whole at the smallest
+#               window size with the sidebar open, in light and dark; it is
+#               named for VoiceOver, and a click offers the download. With a
+#               new enough Univocal (a stand-in, never started) there are no
+#               words. (Needs a PreviewMD after 0.5.3; skipped on that one.)
 #   crashes     at the end, no crash report from any of it
 # Each saves a PNG of the screen at every checked state under
 # build/old-macos/out/<os>/<flow>/; any wrong state fails the run.
@@ -52,10 +61,10 @@ ROOT="$PWD"
 
 ALL_OSES=(ventura sonoma sequoia)
 OSES=() NAMED=0 PULL=0 KEEP=0 GUI=0 DMG="" BREW=0 NOTARIZED=1
-usage() { echo "usage: $0 [ventura|sonoma|sequoia|all] [--pull] [--keep] [--gui] [--dmg PATH [--not-notarized] | --brew]" >&2; exit 2; }
+usage() { echo "usage: $0 [ventura|sonoma|sequoia|tahoe|all] [--pull] [--keep] [--gui] [--dmg PATH [--not-notarized] | --brew]" >&2; exit 2; }
 while (( $# )); do
     case "$1" in
-        ventura|sonoma|sequoia) OSES+=("$1"); NAMED=1 ;;
+        ventura|sonoma|sequoia|tahoe) OSES+=("$1"); NAMED=1 ;;
         all) OSES+=("${ALL_OSES[@]}") ;;
         --pull) PULL=1 ;;
         --keep) KEEP=1 ;;
@@ -72,6 +81,8 @@ done
 (( NOTARIZED )) || [ -n "$DMG" ] || usage
 # The app arrives as a download (from a DMG or Homebrew), not as a bundle.
 DOWNLOAD=0; if [ -n "$DMG" ] || (( BREW )); then DOWNLOAD=1; fi
+FLOWS="launch open_file open_folder quicklook read_aloud"
+(( DOWNLOAD )) || FLOWS="${PREVIEWMD_FLOWS:-$FLOWS}"
 (( ${#OSES[@]} )) || OSES=("${ALL_OSES[@]}")
 
 command -v tart >/dev/null || { echo "needs Tart: brew install openai/tools/tart (and add it to ~/dotfiles/Brewfile)" >&2; exit 3; }
@@ -107,7 +118,7 @@ test_step() { KIND=test; step "$@"; KIND=app; }
 failed() { [[ " ${FAILED[*]-} " == *" $OS_LABEL$1 "* ]]; }
 
 image_for() { echo "ghcr.io/cirruslabs/macos-$1-base:latest"; }
-major_for() { case "$1" in ventura) echo 13 ;; sonoma) echo 14 ;; sequoia) echo 15 ;; esac; }
+major_for() { case "$1" in ventura) echo 13 ;; sonoma) echo 14 ;; sequoia) echo 15 ;; tahoe) echo 26 ;; esac; }
 image_local() { tart list --source oci -q 2>/dev/null | grep -qx "$(image_for "$1")"; }
 
 VM="" RUN_PID="" OS="" OS_LABEL=""
@@ -275,12 +286,13 @@ online() {
     failed "guest is online" && BLOCKED=1
 }
 
-# The base image opens System Settings at login; close it so each screenshot
+# The base image opens System Settings at login (and Terminal, on 26, which can
+# cover the Quick Look panel); close them so each screenshot
 # shows PreviewMD alone. Then the app, as the DMG installs it, and the
 # fixtures in the guest's own home (not on the share: Finder-like paths).
 install_app() {
     step "app installed in /Applications" guest '
-        pkill -x "System Settings"; sleep 1
+        pkill -x "System Settings"; pkill -x Terminal; sleep 1
         # --dmg and --brew install in a step of their own, after this one.
         if [ '"$DOWNLOAD"' = 0 ]; then rm -rf "$APP" && ditto "$S/PreviewMD.app" "$APP" || exit 1; fi
         rm -rf "$FX" && ditto "$S/fixtures" "$FX" || exit 1
@@ -432,6 +444,61 @@ quicklook_steps() {
         c=$(crashes); [ -z "$c" ] || { echo "crash report: $c"; exit 1; }'
 }
 
+# Runs last: it quits and reopens PreviewMD, and installs stand-in Univocals.
+flow_read_aloud() {
+    step "read-aloud: button says so without Univocal" read_aloud_steps missing Light
+    step "read-aloud: the same in dark" read_aloud_steps missing Dark
+    step "read-aloud: the same with an old Univocal" read_aloud_steps outdated Light
+    step "read-aloud: icon alone with Univocal" read_aloud_steps installed Light
+}
+read_aloud_steps() {
+    local state="$1" look="$2" version="" name out text
+    name="$state-$(tr LD ld <<<"$look")"
+    case "$state" in outdated) version=0.3.10 ;; installed) version=0.3.43 ;; esac
+    out=$(guest '
+        have=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/Info.plist")
+        [ '"$DOWNLOAD"' = 0 ] || [ "$have" != 0.5.3 ] || { echo "SKIP"; exit 0; }
+        pkill -x PreviewMD; for _ in $(seq 20); do pgrep -x PreviewMD >/dev/null || break; sleep 0.25; done
+        "$PROBE" theme '"$look"' || exit 1
+        U=/Applications/Univocal.app; rm -rf "$U"
+        if [ -n "'"$version"'" ]; then
+            mkdir -p "$U/Contents/MacOS" && printf "#!/bin/sh\n" >"$U/Contents/MacOS/Univocal" && chmod +x "$U/Contents/MacOS/Univocal"
+            for kv in "CFBundleIdentifier string com.univocal.app" "CFBundleExecutable string Univocal" \
+                      "CFBundlePackageType string APPL" "CFBundleShortVersionString string '"$version"'"; do
+                /usr/libexec/PlistBuddy -c "Add $kv" "$U/Contents/Info.plist" >/dev/null || exit 1
+            done
+            /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$U"
+        fi
+        open -a "$APP" "$FX/notes" || exit 1
+        wait_title alpha.md || exit 1
+        size=$("$PROBE" resize PreviewMD 100 100) || exit 1
+        echo "NOTE: smallest window $size"
+        [ "${size%%x*}" -le 1000 ] || { echo "the window did not shrink: $size"; exit 1; }
+        # By position: OCR misses dim toolbar words in dark.
+        for v in Preview Split Edit "Show Table of Contents"; do "$PROBE" button PreviewMD "$v" >/dev/null || exit 1; done
+        b=$("$PROBE" button PreviewMD "Read Aloud") || { echo "$b"; exit 1; }
+        echo "NOTE: VoiceOver: $b"
+        grep -q "| enabled |" <<<"$b" || { echo "the button is disabled"; exit 1; }
+        # About 42 points as an icon, 120 with the words.
+        w=${b##* }; if [ '"$state"' = installed ]; then [ "$w" -lt 80 ]; else [ "$w" -ge 80 ]; fi \
+            || { echo "wrong width for this state: $w"; exit 1; }') || { echo "$out"; return 1; }
+    [ "$out" != SKIP ] || { echo "NOTE: skipped: 0.5.3 has the old button"; return 0; }
+    echo "$out"
+    if [ "$state" = installed ]; then
+        look read-aloud "$name" "Alpha note heading" || return 1
+        ! ocr "read-aloud/$name.png" | grep -qF "Read Aloud" || { echo "the button has words"; return 1; }
+        return 0
+    fi
+    look read-aloud "$name" "Read Aloud" "Alpha note heading" || return 1
+    # Judged in the guest, whose screen it is.
+    out=$(guest '"$PROBE" shade read-aloud/'"$name"'.png') || { echo "$out"; return 1; }
+    [ "$out" = "$(tr LD ld <<<"$look")" ] || { echo "wanted $look, the window is $out"; return 1; }
+    guest '"$PROBE" press PreviewMD "Read Aloud"' || return 1
+    text="Read aloud requires the Univocal app."
+    [ "$state" = missing ] || text="Read aloud requires Univocal 0.3.29"   # OCR splits the line here
+    look read-aloud "$name-clicked" "$text" "Download"
+}
+
 # Reports land some seconds after a crash, so the last word comes late.
 no_crashes() {
     step "no crash report from any of it" guest '
@@ -488,17 +555,14 @@ for OS in "${OSES[@]}"; do
     RAN+=("$OS")
     # Only this script's flows: the update test keeps its own beside them.
     rm -f "$OUT/$OS"/*.ips
-    rm -rf "$OUT/$OS"/{launch,open-file,open-folder,quicklook} && mkdir -p "$OUT/$OS"
+    rm -rf "$OUT/$OS"/{launch,open-file,open-folder,quicklook,read-aloud} && mkdir -p "$OUT/$OS"
     boot
     helper_access
     (( ! DOWNLOAD )) || online
     install_app
     [ -z "$DMG" ] || install_dmg
     (( ! BREW )) || install_brew
-    flow_launch
-    flow_open_file
-    flow_open_folder
-    flow_quicklook
+    for flow in $FLOWS; do "flow_$flow"; done
     no_crashes
     (( HOST_BLOCKED )) || [ -z "$VM" ] || collect
     stop_vm
@@ -514,4 +578,4 @@ if (( ${#FAILED[@]} )); then
     exit 3
 fi
 (( ${#RAN[@]} )) || { echo "nothing ran: no macOS image on this Mac"; exit 3; }
-echo "all passed (${RAN[*]})"
+echo "all passed (${RAN[*]}; $FLOWS)"
