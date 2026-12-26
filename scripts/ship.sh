@@ -10,9 +10,14 @@
 #   scripts/ship.sh --dry-run       full rehearsal: real signing and
 #                                   notarization, nothing kept, nothing uploaded
 #   scripts/ship.sh                 sign for real; the result waits in the outbox
-#   scripts/ship.sh --publish       sign, then create the draft GitHub release
+#   scripts/ship.sh --publish       sign, then try to draft: stops until the
+#                                   release notes are cleared, see below
 #   scripts/ship.sh --publish-only  draft the release for an already signed VERSION
 #   scripts/ship.sh --publish-draft make the reviewed draft public
+#
+# The order is: sign, Product QA uses every CHANGELOG.md entry of this version on
+# the signed DMG, --publish-only, --publish-draft. Both of the last two refuse
+# until every entry is cleared (tools/release-notes-gate.py, NAR-1387).
 #
 # Before a draft is created, the exact signed DMG is opened as a new user would
 # in a clean macOS 13 VM (scripts/first-open-gate.sh). Without that pass there
@@ -89,6 +94,11 @@ PY
 
 publish() {
     verify_outbox
+    # Every release-notes line, used on this DMG by Product QA. First, because it
+    # takes a second and right after signing it always stops here. Nothing skips it.
+    say "Release notes: each line used on the signed DMG by Product QA"
+    /usr/bin/python3 -I tools/release-notes-gate.py check "$OB/$DMG_NAME" \
+        || die "the release notes are not cleared (above): nothing was uploaded. When they are: scripts/ship.sh --publish-only"
     # Never skipped, SKIP_TESTS or not: no pass, no draft.
     say "Opening the signed DMG as a new user (macOS 13 VM)"
     scripts/first-open-gate.sh run "$OB/$DMG_NAME" || die "the first-open gate did not pass: nothing was uploaded"
@@ -122,6 +132,10 @@ publish_draft() {
         --expected packaging/signing-expected.json || die "the signing is not what the expected list says (above): not published"
     scripts/first-open-gate.sh check "$tmp/$DMG_NAME" \
         || die "the draft's DMG has no first-open pass: not published. Run scripts/first-open-gate.sh run $OB/$DMG_NAME"
+    # The notes on the draft are what people read: they must be the cleared ones.
+    gh release view "v$VERSION" --json body --jq .body >"$tmp/notes.md" || die "could not read the draft's notes"
+    /usr/bin/python3 -I tools/release-notes-gate.py check --notes "$tmp/notes.md" "$tmp/$DMG_NAME" \
+        || die "the draft's release notes are not cleared (above): not published"
     rm -rf "$tmp"
     gh release edit "v$VERSION" --draft=false || die "GitHub did not publish the draft"
     echo "Published v$VERSION. Not finished yet: update the Homebrew cask, then run"
@@ -310,5 +324,6 @@ else
     verify_outbox
     say "Signed and waiting in the outbox"
     echo "  $OB"
-    echo "Draft the GitHub release with: scripts/ship.sh --publish-only"
+    /usr/bin/python3 -I tools/release-notes-gate.py template "$OB/$DMG_NAME" || true
+    echo "When Product QA has cleared every line above: scripts/ship.sh --publish-only"
 fi
