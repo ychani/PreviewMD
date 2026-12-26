@@ -116,10 +116,11 @@ VM="" RUN_PID="" OS="" OS_LABEL=""
 #   seen <png> <text>...    each text is in what OCR reads in the PNG
 #   alive                   PreviewMD is still the process the first launch
 #                           started, and left no crash report
+# Only .ips files are crashes: macOS also writes .diag for heavy disk use.
 GUEST_LIB='
 S="/Volumes/My Shared Files/pmd"; O="/Volumes/My Shared Files/out"
 APP=/Applications/PreviewMD.app; FX="$HOME/pmd-fixtures"; PROBE="$S/probe"
-crash_files() { ls "$HOME/Library/Logs/DiagnosticReports"/* /Library/Logs/DiagnosticReports/* 2>/dev/null | grep -i previewmd; }
+crash_files() { ls "$HOME/Library/Logs/DiagnosticReports"/* /Library/Logs/DiagnosticReports/* 2>/dev/null | grep -i "/previewmd[^/]*\.ips$"; }
 shot() { mkdir -p "$1" && screencapture -x "$1/$2.png" && echo "NOTE: saved $1/$2.png"; }
 titles() { "$PROBE" windows PreviewMD 2>/dev/null | cut -f2; }
 wait_title() {
@@ -187,8 +188,8 @@ boot() {
             kill -0 "$RUN_PID" 2>/dev/null || ! grep -q "exceeds the system limit" "$WORK/tart-$OS.log" && break
             wait "$RUN_PID" 2>/dev/null
             (( waited )) || echo "    waiting for a free VM slot ($(grep -o 'other running VMs: .*' "$WORK/tart-$OS.log"))"
-            waited=$((waited + 30)); (( waited > 1800 )) && break
-            sleep 27
+            waited=$((waited + 10)); (( waited > 1800 )) && break
+            sleep 7
         done
     fi
     # The guest agent answers once the guest has booted and logged in.
