@@ -26,8 +26,9 @@
 # ghcr.io/cirruslabs/macos-<os>-base (base, not vanilla: only base carries the
 # guest agent `tart exec` needs). Each run boots a copy-on-write clone, in
 # seconds, and deletes it. Nothing is granted on this Mac: the guest is
-# driven with `tart exec`, and the guest agent may already read window titles
-# and the screen there.
+# driven with `tart exec`, and the guest agent may read window titles and the
+# screen there and click (granted by this script in the macOS 13 guest, whose
+# image does not come with it).
 #
 # Flows, in a Mac that has never seen PreviewMD, the app installed in
 # /Applications the way the DMG puts it:
@@ -113,7 +114,6 @@ VM="" RUN_PID="" OS="" OS_LABEL=""
 # Runs a bash script in the guest as its logged-in user, with helpers:
 #   shot <flow> <name>      the whole screen to out/<os>/<flow>/<name>.png
 #   wait_title <title>      until PreviewMD has a window of that title (20 s)
-#   seen <png> <text>...    each text is in what OCR reads in the PNG
 #   alive                   PreviewMD is still the process the first launch
 #                           started, and left no crash report
 # Only .ips files are crashes: macOS also writes .diag for heavy disk use.
@@ -126,17 +126,6 @@ titles() { "$PROBE" windows PreviewMD 2>/dev/null | cut -f2; }
 wait_title() {
     for _ in $(seq 40); do titles | grep -qxF "$1" && return 0; sleep 0.5; done
     echo "no PreviewMD window titled \"$1\"; its windows: [$(titles | paste -sd "|" -)]"; return 1
-}
-ocr() { "$PROBE" ocr "$1" 2>/dev/null; }
-seen() {
-    local png="$1" text bad=0; shift
-    local read; read=$(ocr "$png")
-    grep -q "is requesting" <<<"$read" && { echo "a system prompt covers the screen"; bad=1; }
-    for text in "$@"; do
-        grep -qF "$text" <<<"$read" || { echo "not on screen: \"$text\""; bad=1; }
-    done
-    (( bad )) && { echo "OCR of $(basename "$png") read:"; sed "s/^/  | /" <<<"$read" | head -40; }
-    return $bad
 }
 crashes() { crash_files | sed "s|.*/||"; }
 alive() {
@@ -152,6 +141,20 @@ await_crash() {
     echo "(no crash report within 20 s)"
 }
 '
+# On this Mac, not in the guest: each text is in what OCR reads in the PNG.
+# (macOS 13's own text recognition misses most of a full screen.)
+ocr() { "$WORK/probe" ocr "$OUT/$OS/$1" 2>/dev/null; }
+seen() {
+    local png="$1" text read bad=0; shift
+    read=$(ocr "$png")
+    grep -qE "is requesting|would like to" <<<"$read" && { echo "a system prompt covers the screen"; bad=1; }
+    for text in "$@"; do
+        grep -qF "$text" <<<"$read" || { echo "not on screen: \"$text\""; bad=1; }
+    done
+    (( bad )) && { echo "OCR of $(basename "$png") read:"; sed "s/^/  | /" <<<"$read" | head -40; }
+    return $bad
+}
+
 # Bounded, so a prompt nobody can click fails the step instead of hanging.
 guest() { perl -e 'alarm shift; exec @ARGV' "${GUEST_SECONDS:-180}" tart exec "$VM" /bin/bash -c "$GUEST_LIB
 OUT_OS=\"\$O/$OS\"; cd \"\$OUT_OS\" || exit 1
@@ -177,34 +180,77 @@ boot() {
     test_step "fresh VM cloned" bash -c 'tart delete "$2" >/dev/null 2>&1; tart clone "$1" "$2"' _ "$(image_for "$OS")" "$VM"
     failed "fresh VM cloned" && BLOCKED=1
     if (( ! BLOCKED )); then
-        local graphics=(--no-graphics) waited=0; (( GUI )) && graphics=()
+        local graphics=(--no-graphics) told=0 deadline=$((SECONDS + 1800)); (( GUI )) && graphics=()
         # macOS runs at most two VMs at once, and other checkouts' tests use
-        # the same Mac: wait for a free slot (up to 30 minutes) rather than fail.
+        # the same Mac: wait for a free slot (up to 30 minutes) rather than
+        # fail. A busy Mac can take many seconds to refuse, so a VM has its
+        # slot once the guest answers, not once it has stayed up a while.
         while :; do
             tart run ${graphics[@]+"${graphics[@]}"} --dir="pmd:$SHARE:ro" --dir="out:$OUT" "$VM" \
                 >"$WORK/tart-$OS.log" 2>&1 &
             RUN_PID=$!
-            sleep 3
-            kill -0 "$RUN_PID" 2>/dev/null || ! grep -q "exceeds the system limit" "$WORK/tart-$OS.log" && break
+            for _ in $(seq 90); do
+                sleep 2
+                kill -0 "$RUN_PID" 2>/dev/null || break
+                tart exec "$VM" true >/dev/null 2>&1 && break 2
+            done
+            kill -0 "$RUN_PID" 2>/dev/null && break
+            grep -q "exceeds the system limit" "$WORK/tart-$OS.log" || break
             wait "$RUN_PID" 2>/dev/null
-            (( waited )) || echo "    waiting for a free VM slot ($(grep -o 'other running VMs: .*' "$WORK/tart-$OS.log"))"
-            waited=$((waited + 10)); (( waited > 1800 )) && break
-            sleep 7
+            (( told )) || echo "    waiting for a free VM slot ($(grep -o 'other running VMs: .*' "$WORK/tart-$OS.log")"
+            told=1; (( SECONDS > deadline )) && break
+            sleep 5
         done
     fi
     # The guest agent answers once the guest has booted and logged in.
     test_step "guest boots" bash -c '
-        for _ in $(seq 90); do
+        for _ in $(seq 5); do
             kill -0 "$2" 2>/dev/null || { echo "tart run exited:"; cat "$3"; exit 1; }
             tart exec "$1" true >/dev/null 2>&1 && exit 0
             sleep 2
         done
-        echo "no answer from the guest agent after 3 minutes"; exit 1' _ "$VM" "${RUN_PID:-0}" "$WORK/tart-$OS.log"
+        echo "no answer from the guest agent"; exit 1' _ "$VM" "${RUN_PID:-0}" "$WORK/tart-$OS.log"
     failed "guest boots" && BLOCKED=1
     test_step "guest is macOS $(major_for "$OS")" guest '
         v=$(sw_vers -productVersion); echo "NOTE: guest runs macOS $v ($(uname -m))"
         [ "${v%%.*}" = '"$(major_for "$OS")"' ]'
     failed "guest is macOS $(major_for "$OS")" && BLOCKED=1
+}
+
+# The test's own hands and eyes in the guest, not the app's. The macOS 13 image
+# does not give its agent Accessibility and Screen Recording, and macOS will
+# not hold a grant for that unsigned binary, so it is signed, granted and
+# restarted, all inside the throwaway VM. This runs before the first
+# screenshot: one taken without the grant leaves a prompt on the screen.
+helper_access() {
+    test_step "test helper may see and click" helper_access_steps
+    failed "test helper may see and click" && BLOCKED=1
+}
+helper_access_steps() {
+    # The macOS 13 image also wakes up in the past.
+    guest "sudo -n date -u $(date -u +%m%d%H%M%Y.%S) >/dev/null" || return 1
+    guest '"$PROBE" access' >/dev/null 2>&1 && return 0
+    guest '
+        agent=$(realpath "$(ps -axo comm= | grep -m1 "/tart-guest-agent$")") || { echo "tart-guest-agent not found running"; exit 1; }
+        cp "$agent" /tmp/agent && codesign -s - -f -i tart-guest-agent /tmp/agent 2>/dev/null || exit 1
+        sudo -n cp /tmp/agent "$agent.new" && sudo -n mv -f "$agent.new" "$agent" || exit 1
+        for client in "$agent" /opt/homebrew/bin/tart-guest-agent; do
+            for service in kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceScreenCapture; do
+                sudo -n sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access
+                    (service, client, client_type, auth_value, auth_reason, auth_version, flags)
+                    VALUES (\"$service\", \"$client\", 1, 2, 4, 1, 0)" || exit 1
+            done
+        done
+        sudo -n killall tccd; true' || return 1
+    # Restarting the agent cuts this very connection.
+    GUEST_SECONDS=10 guest 'launchctl kickstart -k "gui/$(id -u)/org.cirruslabs.tart-guest-agent"' >/dev/null 2>&1
+    local ok=0
+    for _ in $(seq 20); do   # three in a row: tccd may answer yes while it restarts
+        if GUEST_SECONDS=10 guest '"$PROBE" access' >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
+        [ "$ok" = 3 ] && { echo "NOTE: granted to the test agent in this VM"; return 0; }
+        sleep 1
+    done
+    guest '"$PROBE" access'; return 1
 }
 
 # A new user's Mac is online, so this one must be.
@@ -275,7 +321,11 @@ install_brew() {
 }
 
 flow_launch() {
-    step "launch: first window, empty state" guest '
+    step "launch: first window, empty state" launch_steps
+    failed "launch: first window, empty state" && BLOCKED=1
+}
+launch_steps() {
+    guest '
         rm -f /tmp/pmd-first.pid
         if xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1; then
             # macOS holds a downloaded app until Open is clicked, and `open`
@@ -296,34 +346,41 @@ flow_launch() {
         pgrep -x PreviewMD >/tmp/pmd-first.pid
         n=$(titles | wc -l | tr -d " ")
         [ "$n" = 1 ] || { echo "expected one window, found $n: [$(titles | paste -sd "|" -)]"; exit 1; }
-        sleep 2; shot launch 1-empty-window || exit 1
-        seen launch/1-empty-window.png "No file open" "Open a Markdown file or folder to get started" || exit 1
-        alive'
-    failed "launch: first window, empty state" && BLOCKED=1
+        sleep 2; shot launch 1-empty-window' || return 1
+    seen launch/1-empty-window.png "No file open" "Open a Markdown file or folder to get started" || return 1
+    guest alive
 }
 
 flow_open_file() {
-    step "open-file: sample.md opens and renders" guest '
+    step "open-file: sample.md opens and renders" open_file_steps
+}
+open_file_steps() {
+    guest '
         open -a "$APP" "$FX/sample.md" || exit 1
         wait_title sample.md || exit 1
-        sleep 3; shot open-file 1-sample-rendered || exit 1
-        # Rendered: the heading and bold text without their Markdown marks.
-        seen open-file/1-sample-rendered.png "First-run check" "Rendered bold text" "Fenced code stays monospaced" || exit 1
-        raw=$(ocr open-file/1-sample-rendered.png | grep -E "^#|\*\*")
-        [ -z "$raw" ] || { echo "raw Markdown on screen: $raw"; exit 1; }
+        sleep 3; shot open-file 1-sample-rendered' || return 1
+    # Rendered: the heading and bold text without their Markdown marks.
+    seen open-file/1-sample-rendered.png "First-run check" "Rendered bold text" "Fenced code stays monospaced" || return 1
+    local raw; raw=$(ocr open-file/1-sample-rendered.png | grep -E "^#|\*\*")
+    [ -z "$raw" ] || { echo "raw Markdown on screen: $raw"; return 1; }
+    guest '
         recents=$(defaults read com.narnarlabs.previewmd RecentFileURLs 2>/dev/null)
         grep -q "sample.md" <<<"$recents" || { echo "sample.md not in recents: $recents"; exit 1; }
         alive'
 }
 
 flow_open_folder() {
-    step "open-folder: notes/ lists, selects, renders" guest '
+    step "open-folder: notes/ lists, selects, renders" open_folder_steps
+}
+open_folder_steps() {
+    guest '
         open -a "$APP" "$FX/notes" || exit 1
         wait_title alpha.md || exit 1
-        sleep 3; shot open-folder 1-folder-open || exit 1
-        # The sidebar lists the folder (names without .md); the first file is
-        # selected and rendered.
-        seen open-folder/1-folder-open.png "notes" "guides" "alpha.md" "beta" "Alpha note heading" || exit 1
+        sleep 3; shot open-folder 1-folder-open' || return 1
+    # The sidebar lists the folder (names without .md); the first file is
+    # selected and rendered.
+    seen open-folder/1-folder-open.png "notes" "guides" "alpha.md" "beta" "Alpha note heading" || return 1
+    guest '
         defaults read com.narnarlabs.previewmd WorkspaceRootBookmarks >/dev/null 2>&1 \
             || { echo "the folder was not saved as the workspace"; exit 1; }
         alive'
@@ -339,7 +396,10 @@ flow_quicklook() {
         # "-" in front means the user (or the system) turned it off.
         ! grep -qE "^ *-" <<<"$reg" || { echo "registered but disabled: $reg"; exit 1; }'
     failed "quicklook: extension registered and enabled" && BLOCKED=1
-    step "quicklook: sample.md previews through it" guest '
+    step "quicklook: sample.md previews through it" quicklook_steps
+}
+quicklook_steps() {
+    guest '
         rm -f /tmp/pmd-first.pid
         pkill -x PreviewMD; sleep 1
         log stream --level info --predicate "subsystem == \"com.narnarlabs.previewmd.quicklook\"" >ql.log 2>&1 &
@@ -353,8 +413,9 @@ flow_quicklook() {
         mv ql.log qlmanage.log quicklook/ 2>/dev/null
         (( ok )) || { echo "PreviewMD-QL never rendered sample.md; its log:"; cat quicklook/ql.log; exit 1; }
         grep -q "providePreview: sample.md" quicklook/ql.log || { echo "the render was not of sample.md"; exit 1; }
-        grep "rendered" quicklook/ql.log | sed "s/.*providePreview: /NOTE: PreviewMD-QL /"
-        seen quicklook/1-sample-preview.png "First-run check" "Rendered bold text" || exit 1
+        grep "rendered" quicklook/ql.log | sed "s/.*providePreview: /NOTE: PreviewMD-QL /"' || return 1
+    seen quicklook/1-sample-preview.png "First-run check" "Rendered bold text" || return 1
+    guest '
         c=$(crashes); [ -z "$c" ] || { echo "crash report: $c"; exit 1; }'
 }
 
@@ -416,6 +477,7 @@ for OS in "${OSES[@]}"; do
     rm -f "$OUT/$OS"/*.ips
     rm -rf "$OUT/$OS"/{launch,open-file,open-folder,quicklook} && mkdir -p "$OUT/$OS"
     boot
+    helper_access
     (( ! DOWNLOAD )) || online
     install_app
     [ -z "$DMG" ] || install_dmg

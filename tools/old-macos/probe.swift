@@ -7,10 +7,12 @@
 //   probe texts <process>      what its windows say, through Accessibility
 //   probe press <process> <button> [seconds]
 //                              presses that button once it is there (15 s)
+//   probe access               exits 0 if it may do all of this
 //
-// Window titles need Screen Recording; in the Cirrus Labs base images the
-// guest agent that `tart exec` runs under already has it, so nothing is
-// granted here (and nothing on the host). The same goes for Accessibility.
+// Window titles need Screen Recording and pressing needs Accessibility. The
+// guest agent that `tart exec` runs under has both in the macOS 14 and 15
+// images; tools/test-old-macos.sh grants them to it in the macOS 13 guest.
+// Nothing is granted on the host.
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -108,5 +110,8 @@ case (3, "texts"):
     }
 case (4, "press"), (5, "press"):
     press(process: args[2], button: args[3], seconds: args.count == 5 ? Double(args[4]) ?? 15 : 15)
-default: fail("usage: probe windows <app name> | ocr <png> | texts <process> | press <process> <button> [seconds]")
+case (2, "access"):
+    guard AXIsProcessTrusted() else { fail("this process has no Accessibility grant") }
+    guard CGPreflightScreenCaptureAccess() else { fail("this process has no Screen Recording grant") }
+default: fail("usage: probe access | windows <app name> | ocr <png> | texts <process> | press <process> <button> [seconds]")
 }
