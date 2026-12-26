@@ -18,6 +18,8 @@ jobs:
         run: swift build -c release
       - name: Test
         run: swift test
+      - name: Signing check refuses every kind of change
+        run: /usr/bin/python3 -I tools/check-signing.py self-test
       - name: Build universal app
         run: make app
       - name: Check universal binaries

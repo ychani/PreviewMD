@@ -82,6 +82,9 @@ PY
         die "Gatekeeper would refuse to open the app in the DMG (CFBundlePackageType: ${pkg:-missing})"
     fi
     echo "  app in the DMG: accepted for launch"
+    # Everything signing can change, against the list in this repo (NAR-1388).
+    /usr/bin/python3 -I tools/check-signing.py check "$OB/$DMG_NAME" \
+        --expected packaging/signing-expected.json || die "the signing is not what the expected list says (above). Nothing was uploaded."
 }
 
 publish() {
@@ -115,6 +118,8 @@ publish_draft() {
     gh release download "v$VERSION" --pattern "$DMG_NAME" --dir "$tmp" || die "could not download the draft's DMG"
     sum="$(shasum -a 256 "$tmp/$DMG_NAME" | awk '{print $1}')"
     grep -q "^$sum " "$OB/SHA256SUMS" || die "the draft's DMG ($sum) is not the one the signer made"
+    /usr/bin/python3 -I tools/check-signing.py check "$tmp/$DMG_NAME" \
+        --expected packaging/signing-expected.json || die "the signing is not what the expected list says (above): not published"
     scripts/first-open-gate.sh check "$tmp/$DMG_NAME" \
         || die "the draft's DMG has no first-open pass: not published. Run scripts/first-open-gate.sh run $OB/$DMG_NAME"
     rm -rf "$tmp"

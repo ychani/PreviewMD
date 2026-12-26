@@ -95,6 +95,7 @@ Releases are signed and notarized by the **release signer**, a separate `release
 
 - `make ship ARGS=--dry-run` (or `scripts/ship.sh --dry-run`): tests, a universal build, real signing and notarization, nothing kept.
 - `make ship ARGS=--publish`: signs, checks the result (checksums, Gatekeeper on the DMG and on the app inside it), and creates a **draft** GitHub release (`v<version>`) whose notes are this version's section of [CHANGELOG.md](CHANGELOG.md). `make ship` alone stops after signing; `ARGS=--publish-only` drafts later.
+- It also compares how every app, extension and tool in the signed DMG is signed (identifier, team, hardened runtime, entitlements) with [packaging/signing-expected.json](packaging/signing-expected.json), and stops on any difference, printing the old and new value. For a wanted change, edit that list in a pull request and give the reason in `why`; don't paste a build's own output over it. `tools/check-signing.py` runs the same check by hand and has a `self-test`.
 - Before it creates a draft, the script opens the exact signed DMG as a new user would, in a clean macOS 13 VM (`scripts/first-open-gate.sh`; needs Tart). If the app fails, or the VM cannot run, nothing is uploaded. `SKIP_TESTS=1` does not skip it.
 - `make ship ARGS=--publish-draft`: publishes the reviewed draft, after checking that the DMG attached to it has that pass on record. Don't publish the draft on github.com, which cannot check.
 
