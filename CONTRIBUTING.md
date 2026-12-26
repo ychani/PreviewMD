@@ -94,11 +94,13 @@ Swift module names stay `MdReader*` for identifier-safe imports; the user-facing
 Releases are signed and notarized by the **release signer**, a separate `releaser` macOS account that holds the Developer ID and the notarization key and signs only after the maintainer approves on the phone. The development account holds no release keys.
 
 - `make ship ARGS=--dry-run` (or `scripts/ship.sh --dry-run`): tests, a universal build, real signing and notarization, nothing kept.
-- `make ship ARGS=--publish`: signs, checks the result (checksums, Gatekeeper on the DMG and on the app inside it), and creates a **draft** GitHub release (`v<version>`) whose notes are this version's section of [CHANGELOG.md](CHANGELOG.md). Review and publish the draft on GitHub. `make ship` alone stops after signing; `ARGS=--publish-only` drafts later.
+- `make ship ARGS=--publish`: signs, checks the result (checksums, Gatekeeper on the DMG and on the app inside it), and creates a **draft** GitHub release (`v<version>`) whose notes are this version's section of [CHANGELOG.md](CHANGELOG.md). `make ship` alone stops after signing; `ARGS=--publish-only` drafts later.
+- Before it creates a draft, the script opens the exact signed DMG as a new user would, in a clean macOS 13 VM (`scripts/first-open-gate.sh`; needs Tart). If the app fails, or the VM cannot run, nothing is uploaded. `SKIP_TESTS=1` does not skip it.
+- `make ship ARGS=--publish-draft`: publishes the reviewed draft, after checking that the DMG attached to it has that pass on record. Don't publish the draft on github.com, which cannot check.
 
 Release from a clean `develop` checkout. The version comes from `CFBundleShortVersionString` in `packaging/Info.plist`. `make notarize-app`, `make dmg`, `make notarize` and `make release` no longer run.
 
-After publishing, update the Homebrew cask: in [packaging/homebrew/previewmd.rb](packaging/homebrew/previewmd.rb), bump `version` and set `sha256` to the value `scripts/ship.sh --publish` prints, then copy it to `Casks/previewmd.rb` in the `ychani/homebrew-tap` repository.
+After publishing, update the Homebrew cask: in [packaging/homebrew/previewmd.rb](packaging/homebrew/previewmd.rb), bump `version` and set `sha256` to the value `scripts/ship.sh --publish` prints, then copy it to `Casks/previewmd.rb` in the `ychani/homebrew-tap` repository. Then run `tools/check-public-download.sh`: it opens the public DMG and the Homebrew install the same way, and the release is finished only when it passes. It also runs weekly.
 
 ## License
 

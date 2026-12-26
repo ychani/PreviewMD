@@ -12,6 +12,12 @@
 #   scripts/ship.sh                 sign for real; the result waits in the outbox
 #   scripts/ship.sh --publish       sign, then create the draft GitHub release
 #   scripts/ship.sh --publish-only  draft the release for an already signed VERSION
+#   scripts/ship.sh --publish-draft make the reviewed draft public
+#
+# Before a draft is created, the exact signed DMG is opened as a new user would
+# in a clean macOS 13 VM (scripts/first-open-gate.sh). Without that pass there
+# is no draft, and --publish-draft refuses a draft whose DMG has no pass.
+# Publish drafts only this way, not on github.com: GitHub cannot check it.
 #
 # Builds from a clean develop (or a release tag on origin/develop), at the
 # version in packaging/Info.plist. `swift test` runs first (SKIP_TESTS=1 for an
@@ -29,16 +35,18 @@ SHARED=/Users/Shared/narnar-release
 TAP_WAIT_MINUTES=30   # the signer keeps the request open 12 hours; we stop watching sooner
 SIGN_WAIT_MINUTES=90  # after the tap: signing and notarization; Apple is sometimes slow
 
-DRY=0; PUBLISH=0; PUBLISH_ONLY=0
+DRY=0; PUBLISH=0; PUBLISH_ONLY=0; PUBLISH_DRAFT=0
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY=1 ;;
         --publish) PUBLISH=1 ;;
         --publish-only) PUBLISH=1; PUBLISH_ONLY=1 ;;
+        --publish-draft) PUBLISH_DRAFT=1 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
 [ "$DRY" = 1 ] && [ "$PUBLISH" = 1 ] && { echo "--dry-run and --publish exclude each other" >&2; exit 2; }
+[ "$PUBLISH_DRAFT" = 1 ] && [ $# -gt 1 ] && { echo "--publish-draft goes alone" >&2; exit 2; }
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -78,17 +86,44 @@ PY
 
 publish() {
     verify_outbox
+    # Never skipped, SKIP_TESTS or not: no pass, no draft.
+    say "Opening the signed DMG as a new user (macOS 13 VM)"
+    scripts/first-open-gate.sh run "$OB/$DMG_NAME" || die "the first-open gate did not pass: nothing was uploaded"
+    scripts/first-open-gate.sh check "$OB/$DMG_NAME" || die "no first-open pass on record: nothing was uploaded"
     say "Creating the draft GitHub release v$VERSION"
     make release-notes >/dev/null
     gh release create "v$VERSION" "$OB/$DMG_NAME" --draft \
         --title "$APP_NAME $VERSION" --notes-file dist/RELEASE_NOTES.md
     echo
-    echo "Drafted v$VERSION. Still to do: review and publish the draft on GitHub, then"
+    echo "Drafted v$VERSION. Still to do: review the draft on GitHub, publish it with"
+    echo "scripts/ship.sh --publish-draft (not on github.com), then"
     echo "update the Homebrew cask (packaging/homebrew/previewmd.rb and ychani/homebrew-tap):"
     echo "  version \"$VERSION\""
     echo "  sha256 \"$(shasum -a 256 "$OB/$DMG_NAME" | awk '{print $1}')\""
+    echo "and last tools/check-public-download.sh: the release is not finished until it passes."
 }
 
+# What goes public is the file attached to the draft, so that is the file whose
+# first-open pass is checked, not the one in the outbox.
+publish_draft() {
+    say "Checking the draft v$VERSION"
+    local info tmp sum
+    info="$(gh release view "v$VERSION" --json isDraft,assets --jq '"\(.isDraft) \([.assets[].name] | join(","))"')" \
+        || die "no release v$VERSION on GitHub"
+    [ "$info" = "true $DMG_NAME" ] || die "expected a draft holding only $DMG_NAME, found: $info"
+    tmp="$(mktemp -d)"
+    gh release download "v$VERSION" --pattern "$DMG_NAME" --dir "$tmp" || die "could not download the draft's DMG"
+    sum="$(shasum -a 256 "$tmp/$DMG_NAME" | awk '{print $1}')"
+    grep -q "^$sum " "$OB/SHA256SUMS" || die "the draft's DMG ($sum) is not the one the signer made"
+    scripts/first-open-gate.sh check "$tmp/$DMG_NAME" \
+        || die "the draft's DMG has no first-open pass: not published. Run scripts/first-open-gate.sh run $OB/$DMG_NAME"
+    rm -rf "$tmp"
+    gh release edit "v$VERSION" --draft=false || die "GitHub did not publish the draft"
+    echo "Published v$VERSION. Not finished yet: update the Homebrew cask, then run"
+    echo "tools/check-public-download.sh, which must pass."
+}
+
+if [ "$PUBLISH_DRAFT" = 1 ]; then publish_draft; exit 0; fi
 if [ "$PUBLISH_ONLY" = 1 ]; then publish; exit 0; fi
 
 # ── 1. Source: clean develop or a release tag, on origin/develop ─────────
