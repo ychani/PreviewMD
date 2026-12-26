@@ -1,0 +1,62 @@
+{
+  "about": "What the release signer's output must look like, compared by tools/check-signing.py before every upload (NAR-1388). To change it: edit it in a pull request and give the reason in \"why\". Never paste a build's own output over it to make a release pass.",
+  "items": {
+    "(the disk image)": {
+      "why": "Gatekeeper checks the downloaded disk image itself. A disk image has no hardened runtime.",
+      "authority": "Developer ID Application: NarNar Labs LLC (NDRR3A5J4V)",
+      "entitlements": {},
+      "flags": "0x0(none)",
+      "identifier": "PreviewMD-<version>",
+      "kind": "disk image",
+      "requirement": "identifier \"PreviewMD-<version>\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = NDRR3A5J4V",
+      "secure_timestamp": true,
+      "team": "NDRR3A5J4V"
+    },
+    "PreviewMD.app": {
+      "why": "macOS ties the permissions and settings a user gave to the identifier, team and requirement: a change makes everyone grant them again. The saved Univocal token in the Keychain is tied to them too. No entitlements needed.",
+      "archs": [
+        "arm64",
+        "x86_64"
+      ],
+      "authority": "Developer ID Application: NarNar Labs LLC (NDRR3A5J4V)",
+      "entitlements": {},
+      "flags": "0x10000(runtime)",
+      "identifier": "com.narnarlabs.previewmd",
+      "kind": "app",
+      "requirement": "identifier \"com.narnarlabs.previewmd\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = NDRR3A5J4V",
+      "secure_timestamp": true,
+      "team": "NDRR3A5J4V"
+    },
+    "PreviewMD.app/Contents/PlugIns/PreviewMD-QL.appex": {
+      "why": "macOS loads a Quick Look extension only with the sandbox. The two read-only file entitlements are what packaging/QL-entitlements.plist asks for (images next to the document).",
+      "archs": [
+        "arm64",
+        "x86_64"
+      ],
+      "authority": "Developer ID Application: NarNar Labs LLC (NDRR3A5J4V)",
+      "entitlements": {
+        "com.apple.security.app-sandbox": true,
+        "com.apple.security.files.user-selected.read-only": true,
+        "com.apple.security.temporary-exception.files.absolute-path.read-only": [
+          "/"
+        ]
+      },
+      "flags": "0x10000(runtime)",
+      "identifier": "com.narnarlabs.previewmd.quicklook",
+      "kind": "appex",
+      "requirement": "identifier \"com.narnarlabs.previewmd.quicklook\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = NDRR3A5J4V",
+      "secure_timestamp": true,
+      "team": "NDRR3A5J4V"
+    },
+    "PreviewMD.app/Contents/PlugIns/PreviewMD-QL.appex/Contents/Resources/PreviewMD_MdReaderCore.bundle": {
+      "why": "Data only, no code. Sealed by the extension's signature.",
+      "kind": "bundle",
+      "signed": false
+    },
+    "PreviewMD.app/Contents/Resources/PreviewMD_MdReaderCore.bundle": {
+      "why": "Data only, no code. Sealed by the app's signature.",
+      "kind": "bundle",
+      "signed": false
+    }
+  }
+}
