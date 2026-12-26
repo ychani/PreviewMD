@@ -182,7 +182,7 @@ check-notary:
 	@exit 1
 
 # Signs through the release signer after Yun's approval. ARGS=--dry-run,
-# ARGS=--publish or ARGS=--publish-only; see scripts/ship.sh.
+# ARGS=--publish, ARGS=--publish-only or ARGS=--publish-draft; see scripts/ship.sh.
 ship:
 	scripts/ship.sh $(ARGS)
 

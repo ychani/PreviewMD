@@ -2,6 +2,7 @@
 # PreviewMD's first run on older macOS, in throwaway Tart VMs.
 #
 #   tools/test-old-macos.sh [os...] [--pull] [--keep] [--gui]
+#                           [--dmg PATH [--not-notarized] | --brew]
 #
 #   os: ventura (13, the minimum), sonoma (14), sequoia (15), or all (the
 #   default). An OS whose image is not on this Mac is skipped, unless named:
@@ -9,6 +10,17 @@
 #   --keep keeps each VM afterwards; --gui shows its screen.
 #   PREVIEWMD_APP=<path to PreviewMD.app> tests that bundle (a signed or
 #   notarized release build) instead of building one.
+#   --dmg tests the app inside that DMG, installed and opened the way a browser
+#   download is: quarantined, through macOS's "downloaded from the Internet"
+#   prompt. --not-notarized leaves the quarantine out, for a local build that
+#   Gatekeeper would refuse. --brew installs the published cask in the guest
+#   (`brew install --cask ychani/tap/previewmd`) and opens it the same way.
+#   scripts/first-open-gate.sh and tools/check-public-download.sh use these.
+#   PREVIEWMD_VM_WORK=<folder> replaces build/old-macos.
+#
+#   Exit: 0 all passed, 1 the app failed, 2 wrong usage, 3 the first failure
+#   was the test's own (no image, no VM slot, no boot, no network), so the app
+#   was not judged. Only 0 is a pass.
 #
 # Needs Tart (brew install openai/tools/tart). The images are Cirrus Labs'
 # ghcr.io/cirruslabs/macos-<os>-base (base, not vanilla: only base carries the
@@ -30,6 +42,7 @@
 #               extension logs its render and the panel shows the HTML. (Not
 #               `qlmanage -t`: PreviewMD has no thumbnail extension, so that
 #               draws macOS's plain-text thumbnail and never calls ours.)
+#   crashes     at the end, no crash report from any of it
 # Each saves a PNG of the screen at every checked state under
 # build/old-macos/out/<os>/<flow>/; any wrong state fails the run.
 set -uo pipefail
@@ -37,30 +50,45 @@ cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
 ALL_OSES=(ventura sonoma sequoia)
-OSES=() NAMED=0 PULL=0 KEEP=0 GUI=0
-usage() { echo "usage: $0 [ventura|sonoma|sequoia|all] [--pull] [--keep] [--gui]" >&2; exit 2; }
-for a in "$@"; do
-    case "$a" in
-        ventura|sonoma|sequoia) OSES+=("$a"); NAMED=1 ;;
+OSES=() NAMED=0 PULL=0 KEEP=0 GUI=0 DMG="" BREW=0 NOTARIZED=1
+usage() { echo "usage: $0 [ventura|sonoma|sequoia|all] [--pull] [--keep] [--gui] [--dmg PATH [--not-notarized] | --brew]" >&2; exit 2; }
+while (( $# )); do
+    case "$1" in
+        ventura|sonoma|sequoia) OSES+=("$1"); NAMED=1 ;;
         all) OSES+=("${ALL_OSES[@]}") ;;
         --pull) PULL=1 ;;
         --keep) KEEP=1 ;;
         --gui) GUI=1 ;;
+        --dmg) shift; DMG="${1:-}"; [ -n "$DMG" ] || usage ;;
+        --not-notarized) NOTARIZED=0 ;;
+        --brew) BREW=1 ;;
         *) usage ;;
     esac
+    shift
 done
+[ -z "$DMG" ] || [ -f "$DMG" ] || { echo "no DMG at $DMG" >&2; exit 2; }
+[ -z "$DMG" ] || (( ! BREW )) || usage
+(( NOTARIZED )) || [ -n "$DMG" ] || usage
+# The app arrives as a download (from a DMG or Homebrew), not as a bundle.
+DOWNLOAD=0; if [ -n "$DMG" ] || (( BREW )); then DOWNLOAD=1; fi
 (( ${#OSES[@]} )) || OSES=("${ALL_OSES[@]}")
 
-command -v tart >/dev/null || { echo "needs Tart: brew install openai/tools/tart (and add it to ~/dotfiles/Brewfile)" >&2; exit 2; }
+command -v tart >/dev/null || { echo "needs Tart: brew install openai/tools/tart (and add it to ~/dotfiles/Brewfile)" >&2; exit 3; }
 
-WORK="$ROOT/build/old-macos"
+WORK="${PREVIEWMD_VM_WORK:-$ROOT/build/old-macos}"
+mkdir -p "$WORK"
 SHARE="$WORK/share"   # read-only in the guest: the app, the probe, the fixtures
 OUT="$WORK/out"       # read-write in the guest: the screenshots and logs
 APP_SRC="${PREVIEWMD_APP:-$WORK/dist/PreviewMD.app}"
 
 FAILED=() SKIPPED=()
+FIRST_FAIL=""   # app | test: whose fault the first failure was (the exit code)
+fail_as() { FAILED+=("$2"); [ -n "$FIRST_FAIL" ] || FIRST_FAIL="$1"; }
 BLOCKED=0
-step() {   # step "<name>" <command...>: ok or FAIL, with the output's tail
+# step "<name>" <command...>: ok or FAIL, with the output's tail. KIND=test
+# marks a step that says nothing about the app when it fails.
+KIND=app
+step() {
     local name="$1"; shift
     printf '%-52s ' "$name"
     if (( BLOCKED )); then echo "BLOCKED (an earlier step it needs failed)"; FAILED+=("$OS_LABEL$name"); return; fi
@@ -71,9 +99,10 @@ step() {   # step "<name>" <command...>: ok or FAIL, with the output's tail
     else
         echo "FAIL"
         echo "$out" | tail -20 | sed 's/^/    /'
-        FAILED+=("$OS_LABEL$name")
+        fail_as "$KIND" "$OS_LABEL$name"
     fi
 }
+test_step() { KIND=test; step "$@"; KIND=app; }
 failed() { [[ " ${FAILED[*]-} " == *" $OS_LABEL$1 "* ]]; }
 
 image_for() { echo "ghcr.io/cirruslabs/macos-$1-base:latest"; }
@@ -85,10 +114,12 @@ VM="" RUN_PID="" OS="" OS_LABEL=""
 #   shot <flow> <name>      the whole screen to out/<os>/<flow>/<name>.png
 #   wait_title <title>      until PreviewMD has a window of that title (20 s)
 #   seen <png> <text>...    each text is in what OCR reads in the PNG
-#   alive                   PreviewMD is running and left no crash report
+#   alive                   PreviewMD is still the process the first launch
+#                           started, and left no crash report
 GUEST_LIB='
 S="/Volumes/My Shared Files/pmd"; O="/Volumes/My Shared Files/out"
 APP=/Applications/PreviewMD.app; FX="$HOME/pmd-fixtures"; PROBE="$S/probe"
+crash_files() { ls "$HOME/Library/Logs/DiagnosticReports"/* /Library/Logs/DiagnosticReports/* 2>/dev/null | grep -i previewmd; }
 shot() { mkdir -p "$1" && screencapture -x "$1/$2.png" && echo "NOTE: saved $1/$2.png"; }
 titles() { "$PROBE" windows PreviewMD 2>/dev/null | cut -f2; }
 wait_title() {
@@ -106,13 +137,22 @@ seen() {
     (( bad )) && { echo "OCR of $(basename "$png") read:"; sed "s/^/  | /" <<<"$read" | head -40; }
     return $bad
 }
-crashes() { ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i previewmd; }
+crashes() { crash_files | sed "s|.*/||"; }
 alive() {
     local c; c=$(crashes); [ -z "$c" ] || { echo "crash report: $c"; return 1; }
     pgrep -x PreviewMD >/dev/null || { echo "PreviewMD is not running"; return 1; }
+    [ ! -s /tmp/pmd-first.pid ] || [ "$(pgrep -x PreviewMD)" = "$(cat /tmp/pmd-first.pid)" ] \
+        || { echo "PreviewMD is no longer the process the first launch started"; return 1; }
+}
+# After a launch that showed no window: macOS writes the report some seconds
+# after the crash.
+await_crash() {
+    for _ in $(seq 20); do [ -n "$(crashes)" ] && { echo "crash report: $(crashes)"; return; }; sleep 1; done
+    echo "(no crash report within 20 s)"
 }
 '
-guest() { tart exec "$VM" /bin/bash -c "$GUEST_LIB
+# Bounded, so a prompt nobody can click fails the step instead of hanging.
+guest() { perl -e 'alarm shift; exec @ARGV' "${GUEST_SECONDS:-180}" tart exec "$VM" /bin/bash -c "$GUEST_LIB
 OUT_OS=\"\$O/$OS\"; cd \"\$OUT_OS\" || exit 1
 $1"; }
 
@@ -131,8 +171,9 @@ trap stop_vm EXIT
 trap 'exit 130' INT TERM
 
 boot() {
-    VM="previewmd-run-$OS"
-    step "fresh VM cloned" bash -c 'tart delete "$2" >/dev/null 2>&1; tart clone "$1" "$2"' _ "$(image_for "$OS")" "$VM"
+    # The PID keeps a release's run and the weekly check off each other's VM.
+    VM="previewmd-run-$OS-$$"
+    test_step "fresh VM cloned" bash -c 'tart delete "$2" >/dev/null 2>&1; tart clone "$1" "$2"' _ "$(image_for "$OS")" "$VM"
     failed "fresh VM cloned" && BLOCKED=1
     if (( ! BLOCKED )); then
         local graphics=(--no-graphics) waited=0; (( GUI )) && graphics=()
@@ -151,7 +192,7 @@ boot() {
         done
     fi
     # The guest agent answers once the guest has booted and logged in.
-    step "guest boots" bash -c '
+    test_step "guest boots" bash -c '
         for _ in $(seq 90); do
             kill -0 "$2" 2>/dev/null || { echo "tart run exited:"; cat "$3"; exit 1; }
             tart exec "$1" true >/dev/null 2>&1 && exit 0
@@ -159,10 +200,18 @@ boot() {
         done
         echo "no answer from the guest agent after 3 minutes"; exit 1' _ "$VM" "${RUN_PID:-0}" "$WORK/tart-$OS.log"
     failed "guest boots" && BLOCKED=1
-    step "guest is macOS $(major_for "$OS")" guest '
+    test_step "guest is macOS $(major_for "$OS")" guest '
         v=$(sw_vers -productVersion); echo "NOTE: guest runs macOS $v ($(uname -m))"
         [ "${v%%.*}" = '"$(major_for "$OS")"' ]'
     failed "guest is macOS $(major_for "$OS")" && BLOCKED=1
+}
+
+# A new user's Mac is online, so this one must be.
+online() {
+    test_step "guest is online" guest '
+        for _ in $(seq 30); do curl -sfI -m 10 -o /dev/null https://github.com && exit 0; sleep 2; done
+        echo "the guest cannot reach https://github.com"; exit 1'
+    failed "guest is online" && BLOCKED=1
 }
 
 # The base image opens System Settings at login; close it so each screenshot
@@ -171,7 +220,8 @@ boot() {
 install_app() {
     step "app installed in /Applications" guest '
         pkill -x "System Settings"; sleep 1
-        rm -rf "$APP" && ditto "$S/PreviewMD.app" "$APP" || exit 1
+        # --dmg and --brew install in a step of their own, after this one.
+        if [ '"$DOWNLOAD"' = 0 ]; then rm -rf "$APP" && ditto "$S/PreviewMD.app" "$APP" || exit 1; fi
         rm -rf "$FX" && ditto "$S/fixtures" "$FX" || exit 1
         defaults delete com.narnarlabs.previewmd >/dev/null 2>&1
         # macOS 15 asks again, over the window, whether the guest agent may
@@ -194,10 +244,55 @@ install_app() {
     failed "app installed in /Applications" && BLOCKED=1
 }
 
+# --dmg: the browser download. The DMG gets the quarantine flag, macOS passes
+# it to what is copied out, and 0100 is what Finder adds on a drag to
+# /Applications (without it macOS runs a translocated copy).
+install_dmg() {
+    step "installed from the DMG, as a download" guest '
+        D="$HOME/Downloads/PreviewMD.dmg"; cp "$S/PreviewMD.dmg" "$D" || exit 1
+        got=$(shasum -a 256 "$D" | cut -d" " -f1)
+        [ "$got" = '"$DMG_SHA"' ] || { echo "the DMG in the guest has sha256 $got"; exit 1; }
+        echo "NOTE: DMG sha256 $got"
+        q="$(printf %x "$(date +%s)");Safari;"
+        [ '"$NOTARIZED"' = 0 ] || xattr -w com.apple.quarantine "0083;$q" "$D" || exit 1
+        M=$(hdiutil attach -nobrowse -readonly "$D" | awk -F"\t" "/\/Volumes\//{print \$NF}")
+        [ -d "$M/PreviewMD.app" ] || { echo "no PreviewMD.app in the DMG (mounted at $M)"; exit 1; }
+        ditto "$M/PreviewMD.app" "$APP"; rc=$?; hdiutil detach -quiet "$M"; [ $rc = 0 ] || exit 1
+        [ '"$NOTARIZED"' = 0 ] && { echo "NOTE: not notarized: installed without the quarantine flag"; exit 0; }
+        xattr -w com.apple.quarantine "0183;$q" "$APP"'
+    failed "installed from the DMG, as a download" && BLOCKED=1
+}
+
+install_brew() {
+    GUEST_SECONDS=900 step "brew install --cask ychani/tap/previewmd" guest '
+        export PATH=/opt/homebrew/bin:$PATH HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_AUTO_UPDATE=1
+        echo "NOTE: $(brew --version | head -1)"
+        brew install --cask ychani/tap/previewmd >brew-install.log 2>&1 || { tail -15 brew-install.log; exit 1; }
+        [ -d "$APP" ] || { echo "brew installed no $APP"; exit 1; }
+        echo "NOTE: $(brew list --cask --versions previewmd), quarantine $(xattr -p com.apple.quarantine "$APP" 2>/dev/null || echo none)"'
+    failed "brew install --cask ychani/tap/previewmd" && BLOCKED=1
+}
+
 flow_launch() {
     step "launch: first window, empty state" guest '
-        open "$APP" || exit 1
-        wait_title PreviewMD || exit 1
+        rm -f /tmp/pmd-first.pid
+        if xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1; then
+            # macOS holds a downloaded app until Open is clicked, and `open`
+            # waits with it. A refusal has no Open button.
+            nohup open "$APP" >/dev/null 2>&1 &
+            for _ in $(seq 40); do [ -n "$("$PROBE" texts CoreServicesUIAgent)" ] && break; sleep 0.5; done
+            sleep 1; shot launch 0-download-prompt
+            "$PROBE" texts CoreServicesUIAgent >launch/download-prompt.txt
+            "$PROBE" press CoreServicesUIAgent Open 5 \
+                || { echo "macOS shows no Open button; its prompt reads:"; cat launch/download-prompt.txt; exit 1; }
+            echo "NOTE: clicked Open on the \"downloaded from the Internet\" prompt"
+        elif [ '"$DOWNLOAD$NOTARIZED"' = 11 ]; then
+            echo "the downloaded app carries no quarantine flag: not what a new user opens"; exit 1
+        else
+            open "$APP" || exit 1
+        fi
+        wait_title PreviewMD || { await_crash; exit 1; }
+        pgrep -x PreviewMD >/tmp/pmd-first.pid
         n=$(titles | wc -l | tr -d " ")
         [ "$n" = 1 ] || { echo "expected one window, found $n: [$(titles | paste -sd "|" -)]"; exit 1; }
         sleep 2; shot launch 1-empty-window || exit 1
@@ -244,6 +339,7 @@ flow_quicklook() {
         ! grep -qE "^ *-" <<<"$reg" || { echo "registered but disabled: $reg"; exit 1; }'
     failed "quicklook: extension registered and enabled" && BLOCKED=1
     step "quicklook: sample.md previews through it" guest '
+        rm -f /tmp/pmd-first.pid
         pkill -x PreviewMD; sleep 1
         log stream --level info --predicate "subsystem == \"com.narnarlabs.previewmd.quicklook\"" >ql.log 2>&1 &
         LP=$!; sleep 2
@@ -261,30 +357,39 @@ flow_quicklook() {
         c=$(crashes); [ -z "$c" ] || { echo "crash report: $c"; exit 1; }'
 }
 
+# Reports land some seconds after a crash, so the last word comes late.
+no_crashes() {
+    step "no crash report from any of it" guest '
+        sleep 10; c=$(crashes); [ -z "$c" ] || { echo "crash report: $c"; exit 1; }'
+}
+
 collect() {
     guest '
-        for f in "$HOME"/Library/Logs/DiagnosticReports/*; do
-            case "$(basename "$f")" in *[Pp]review[Mm][Dd]*) cp "$f" "$OUT_OS/" ;; esac
-        done; true' >/dev/null 2>&1
-    echo "    screenshots: build/old-macos/out/$OS/"
+        crash_files | while IFS= read -r f; do cp "$f" "$OUT_OS/"; done; true' >/dev/null 2>&1
+    echo "    screenshots: ${OUT#"$ROOT/"}/$OS/"
 }
 
 echo "== host"
 OS_LABEL=""
-if [ -n "${PREVIEWMD_APP:-}" ]; then
+DMG_SHA=""
+if (( DOWNLOAD )); then
+    [ -z "$DMG" ] || DMG_SHA=$(shasum -a 256 "$DMG" | cut -d' ' -f1)
+elif [ -n "${PREVIEWMD_APP:-}" ]; then
     step "app given: $PREVIEWMD_APP" test -x "$APP_SRC/Contents/MacOS/PreviewMD"
 else
     step "app builds (make app)" make app DIST_DIR="$WORK/dist"
 fi
 failed "app builds (make app)" && BLOCKED=1
 failed "app given: ${PREVIEWMD_APP:-}" && BLOCKED=1
-step "guest probe builds (macOS 13, arm64)" \
+test_step "guest probe builds (macOS 13, arm64)" \
     swiftc -O -target arm64-apple-macos13 tools/old-macos/probe.swift -o "$WORK/probe"
 failed "guest probe builds (macOS 13, arm64)" && BLOCKED=1
-step "shared folder staged" bash -c '
+test_step "shared folder staged" bash -c '
     rm -rf "$1" && mkdir -p "$1" "$2" || exit 1
-    ditto "$3" "$1/PreviewMD.app" && cp "$4" "$1/probe" && ditto tools/old-macos/fixtures "$1/fixtures"' \
-    _ "$SHARE" "$OUT" "$APP_SRC" "$WORK/probe"
+    if [ -n "$5" ]; then cp "$5" "$1/PreviewMD.dmg" || exit 1
+    elif [ "$6" = 0 ]; then ditto "$3" "$1/PreviewMD.app" || exit 1; fi
+    cp "$4" "$1/probe" && ditto tools/old-macos/fixtures "$1/fixtures"' \
+    _ "$SHARE" "$OUT" "$APP_SRC" "$WORK/probe" "$DMG" "$DOWNLOAD"
 failed "shared folder staged" && BLOCKED=1
 HOST_BLOCKED=$BLOCKED
 
@@ -296,10 +401,10 @@ for OS in "${OSES[@]}"; do
     if ! image_local "$OS"; then
         if (( PULL )); then
             echo "pulling $(image_for "$OS") (~25 GB, once)…"
-            tart pull "$(image_for "$OS")" || { FAILED+=("$OS: image pull"); continue; }
+            tart pull "$(image_for "$OS")" || { fail_as test "$OS: image pull"; continue; }
         elif (( NAMED )); then
             echo "no $(image_for "$OS") on this Mac: add --pull to fetch it (~25 GB)"
-            FAILED+=("$OS: no image"); continue
+            fail_as test "$OS: no image"; continue
         else
             echo "skipped: no $(image_for "$OS") on this Mac (--pull fetches it, ~25 GB)"
             SKIPPED+=("$OS"); continue
@@ -307,13 +412,18 @@ for OS in "${OSES[@]}"; do
     fi
     RAN+=("$OS")
     # Only this script's flows: the update test keeps its own beside them.
+    rm -f "$OUT/$OS"/*.ips
     rm -rf "$OUT/$OS"/{launch,open-file,open-folder,quicklook} && mkdir -p "$OUT/$OS"
     boot
+    (( ! DOWNLOAD )) || online
     install_app
+    [ -z "$DMG" ] || install_dmg
+    (( ! BREW )) || install_brew
     flow_launch
     flow_open_file
     flow_open_folder
     flow_quicklook
+    no_crashes
     (( HOST_BLOCKED )) || [ -z "$VM" ] || collect
     stop_vm
 done
@@ -323,7 +433,9 @@ echo
 if (( ${#FAILED[@]} )); then
     echo "FAILED (${#FAILED[@]}):"
     printf '  %s\n' "${FAILED[@]}"
-    exit 1
+    [ "$FIRST_FAIL" = app ] && exit 1
+    echo "The app was not judged: the test itself could not run."
+    exit 3
 fi
-(( ${#RAN[@]} )) || { echo "nothing ran: no macOS image on this Mac"; exit 1; }
+(( ${#RAN[@]} )) || { echo "nothing ran: no macOS image on this Mac"; exit 3; }
 echo "all passed (${RAN[*]})"
