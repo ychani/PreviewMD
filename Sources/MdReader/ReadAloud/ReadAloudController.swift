@@ -19,7 +19,7 @@ import WebKit
 /// follows. Univocal's ⌥⇧R also pauses/resumes a reading server-side.
 ///
 /// Nothing launches Univocal before a click, and without Univocal installed
-/// the only affordance is "Get Univocal".
+/// Read Aloud only offers its download page.
 ///
 /// Univocal's own read hotkey (⌥⇧R, SPEC §16): PreviewMD announces
 /// `hotkey-target` and connects quietly at launch (and whenever Univocal
@@ -33,10 +33,11 @@ import WebKit
 @MainActor
 final class ReadAloudController: ObservableObject {
     enum Status: Equatable {
-        /// Univocal is not installed: the toolbar offers "Get Univocal".
+        /// Univocal is not installed: the toolbar button says "Read
+        /// Aloud" and a click offers the download.
         case unavailable
-        /// Only a Univocal too old for Connect is installed: the toolbar
-        /// offers "Update Univocal".
+        /// Only a Univocal too old for Connect is installed: the same,
+        /// and the popover asks for a newer one.
         case outdated
         case idle
         /// Launching, connecting or loading; optional detail from Univocal.
@@ -809,7 +810,7 @@ final class ReadAloudController: ObservableObject {
     /// Toolbar tooltip.
     var helpText: String {
         switch status {
-        case .unavailable: return "Read aloud needs Univocal — click to get it"
+        case .unavailable: return "Read aloud needs the Univocal app. Click to get it."
         case .outdated: return "Read aloud needs Univocal 0.3.29 or later. Click to get it."
         case .idle: return "Read Aloud"
         case .starting(let detail): return detail ?? "Starting…"

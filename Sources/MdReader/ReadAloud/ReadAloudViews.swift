@@ -5,6 +5,10 @@ import SwiftUI
 /// the control (pause, previous/next sentence, speed, voice, stop). Observes
 /// the controller itself so word-by-word progress never re-renders the
 /// window.
+///
+/// Without a usable Univocal the button adds the words "Read Aloud" to its
+/// speaker, so someone who has never met Univocal can tell what it does;
+/// the click then explains what is needed (NAR-1433).
 struct ReadAloudToolbarControls: View {
     @ObservedObject var readAloud: ReadAloudController
     /// A document is shown in Preview or Split view.
@@ -63,38 +67,41 @@ struct ReadAloudToolbarControls: View {
             Button {
                 readAloud.readAloud()
             } label: {
-                Label {
-                    Text(title)
-                } icon: {
-                    icon
+                if needsUnivocal {
+                    label.labelStyle(.titleAndIcon)
+                } else {
+                    label.labelStyle(.iconOnly)
                 }
-                .labelStyle(.iconOnly)
             }
             .help(readAloud.helpText)
-            .accessibilityLabel(title)
+            .accessibilityLabel(Self.title)
             .disabled(!isEnabled)
         }
     }
 
-    private var title: String {
-        switch readAloud.status {
-        case .unavailable: return "Get Univocal"
-        case .outdated: return "Update Univocal"
-        default: return "Read Aloud"
+    private static let title = "Read Aloud"
+
+    private var label: some View {
+        Label {
+            Text(Self.title)
+        } icon: {
+            icon
         }
     }
 
-    private var isEnabled: Bool {
+    /// Univocal is missing or too old: a click offers its download.
+    private var needsUnivocal: Bool {
         readAloud.status == .unavailable || readAloud.status == .outdated
-            || readAloud.canStart(documentReady: isDocumentReady)
+    }
+
+    private var isEnabled: Bool {
+        needsUnivocal || readAloud.canStart(documentReady: isDocumentReady)
     }
 
     @ViewBuilder
     private var icon: some View {
         switch readAloud.status {
-        case .unavailable, .outdated:
-            Image(systemName: "arrow.down.circle")
-        case .idle, .failed, .playing, .paused:
+        case .unavailable, .outdated, .idle, .failed, .playing, .paused:
             Image(systemName: "speaker.wave.2")
         case .starting:
             ProgressView().controlSize(.small)
