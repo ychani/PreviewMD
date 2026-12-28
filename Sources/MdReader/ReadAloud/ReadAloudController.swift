@@ -810,7 +810,7 @@ final class ReadAloudController: ObservableObject {
     /// Toolbar tooltip.
     var helpText: String {
         switch status {
-        case .unavailable: return "Read aloud needs Univocal — click to get it"
+        case .unavailable: return "Read aloud needs the Univocal app. Click to get it."
         case .outdated: return "Read aloud needs Univocal 0.3.29 or later. Click to get it."
         case .idle: return "Read Aloud"
         case .starting(let detail): return detail ?? "Starting…"

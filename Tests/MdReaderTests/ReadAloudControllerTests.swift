@@ -534,6 +534,7 @@ final class ReadAloudControllerTests: XCTestCase {
         controller.refreshAvailability()
         XCTAssertEqual(controller.status, .unavailable)
         XCTAssertFalse(controller.canStart(documentReady: true))
+        XCTAssertEqual(controller.helpText, "Read aloud needs the Univocal app. Click to get it.")
         // NAR-115: the toolbar popover says why first; dismissing it opens
         // nothing, its Download button opens the download page.
         controller.readAloud()
