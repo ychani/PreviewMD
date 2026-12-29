@@ -29,9 +29,20 @@ extension ReadAloudWebBridging {
 /// reaches every page this bridge has talked to — not only the latest.
 @MainActor
 final class ReadAloudWebBridge: ReadAloudWebBridging {
-    weak var webView: WKWebView? {
-        didSet { if let webView { pages.add(webView) } }
+    /// The page that spoke last, while it is on screen; else another page
+    /// that is. The last one may belong to a window that has been closed.
+    var webView: WKWebView? {
+        get {
+            if let latest, latest.window?.isVisible == true { return latest }
+            return pages.allObjects.first { $0.window?.isVisible == true } ?? latest
+        }
+        set {
+            latest = newValue
+            if let newValue { pages.add(newValue) }
+        }
     }
+
+    private weak var latest: WKWebView?
 
     /// Pages seen so far (weak: a closed window's web view drops out).
     private let pages = NSHashTable<WKWebView>.weakObjects()

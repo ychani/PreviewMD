@@ -634,10 +634,58 @@ final class ReadAloudControllerTests: XCTestCase {
         XCTAssertTrue(backend.requests.isEmpty)
     }
 
-    func testNeedsAPreview() {
-        let lonely = ReadAloudController(backend: backend, bridge: FakeBridge(), openURL: { _ in })
-        lonely.readAloud()
-        XCTAssertEqual(lonely.status, .failed("Show the preview to read aloud"))
+    // MARK: A click before the page is ready (NAR-1528)
+
+    /// Makes `controller` one whose preview page has not said `ready` yet.
+    private func startWithoutAPage() {
+        bridge = FakeBridge()
+        controller = ReadAloudController(backend: backend, bridge: bridge, openURL: { _ in })
+    }
+
+    func testClickBeforeReadyReadsOnceThePageIsReady() async {
+        startWithoutAPage()
+        controller.readAloud()
+        XCTAssertEqual(controller.status, .starting(nil))
+        XCTAssertNil(controller.notice)
+
+        bridge.calls = []
+        controller.handle(.ready(highlightMode: "css-highlight"), from: page)
+        guard case .requestText(let request)? = bridge.calls.last else { return XCTFail("the click was forgotten") }
+        controller.handle(.text(Self.text, generation: 1, request: request), from: page)
+        await eventually("session") { backend.sessions.count == 1 }
+        XCTAssertEqual(backend.requests.map(\.text), [Self.text])
+        XCTAssertNil(controller.notice)
+    }
+
+    func testClickGivesUpWhenThePageNeverGetsReady() async {
+        startWithoutAPage()
+        controller.textTimeout = .milliseconds(50)
+        controller.readAloud()
+        XCTAssertEqual(controller.status, .starting(nil))
+        await eventually { controller.status == .failed("The preview isn't ready") }
+        XCTAssertEqual(controller.notice, "The preview isn't ready")
+        // The page turning up later does not start a reading by itself.
+        bridge.calls = []
+        controller.handle(.ready(highlightMode: "css-highlight"), from: page)
+        XCTAssertEqual(bridge.calls, [])
+    }
+
+    func testClickWhileTheDocumentLoadsWaitsForItsText() async {
+        var loading = true
+        controller.isDocumentLoading = { loading }
+        bridge.calls = []
+        controller.readAloud()
+        XCTAssertEqual(controller.status, .starting(nil))
+        controller.handle(.ready(highlightMode: "css-highlight"), from: page)
+        XCTAssertNil(lastTextRequest, "the page still shows the placeholder")
+        loading = false
+        controller.documentDidLoad()
+        XCTAssertNotNil(lastTextRequest)
+        // Without a click waiting, a loaded document asks for nothing.
+        controller.stop()
+        bridge.calls = []
+        controller.documentDidLoad()
+        XCTAssertEqual(bridge.calls, [])
     }
 
     func testInAppCommandStartsAtTheTop() async {
@@ -705,12 +753,27 @@ final class ReadAloudControllerTests: XCTestCase {
         XCTAssertEqual(controller.status, .starting(nil), "the user's own start goes on")
     }
 
-    func testHotkeyDeclinesWithoutAPreviewPage() async {
-        let lonelyBridge = FakeBridge()
-        let lonely = ReadAloudController(backend: backend, bridge: lonelyBridge, openURL: { _ in })
-        lonely.hotkeySource = { .preview }
-        lonely.handleReadRequest(hotkey())
-        await expectDecline(.busy, "noPreview")
+    func testHotkeyBeforeReadyReadsOnceThePageIsReady() async {
+        startWithoutAPage()
+        controller.hotkeySource = { .preview }
+        controller.handleReadRequest(hotkey())
+        await eventually("accept") { backend.log.contains("accept:h1") }
+        bridge.calls = []
+        controller.handle(.ready(highlightMode: "css-highlight"), from: page)
+        guard let request = lastTextRequest else { return XCTFail("the hotkey was forgotten") }
+        XCTAssertEqual(bridge.prefers[request], .selection)
+        controller.handle(.text(Self.text, generation: 1, request: request, startOffset: 13), from: page)
+        await eventually("session") { backend.sessions.count == 1 }
+        XCTAssertEqual(backend.answering, ["h1"])
+        XCTAssertTrue(backend.declines.isEmpty)
+    }
+
+    func testHotkeyDeclinesWhenThePageNeverGetsReady() async {
+        startWithoutAPage()
+        controller.hotkeySource = { .preview }
+        controller.handleReadRequest(hotkey(acceptedMs: 200))
+        await expectDecline(.busy, "textTimeout")
+        XCTAssertEqual(controller.status, .idle)
     }
 
     func testHotkeyReadsThePreviewFromItsStartOffset() async {

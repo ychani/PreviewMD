@@ -166,6 +166,7 @@
   var generationCounter = 0;
   var lastExtraction = null;      // the latest text sent to Swift, with its node map
   var renderCount = 0;
+  var waitingRequest = null;      // a requestText from before the first render
   var active = false;
   var baseline = null;            // the session's text: { text, entries, index, renderCount }
   var stale = false;              // the DOM no longer matches baseline (edit pending)
@@ -200,7 +201,13 @@
   // to start: "selection" → the start of a selection in the document, else
   // (and for "document") the first fully visible block. Without it (the
   // app's own Read Aloud command) reading starts at the top.
+  // Before the first render there is no document to read yet: the request is
+  // answered then (the latest one; deactivate() drops it).
   function requestText(request, opts) {
+    if (renderCount === 0) {
+      waitingRequest = { request: request, opts: opts };
+      return;
+    }
     var prefer = opts && (opts.prefer === 'selection' || opts.prefer === 'document') ? opts.prefer : null;
     // Before extract(): it puts <mark> pieces back, which may hold the selection.
     var anchor = prefer === 'selection' ? selectionStart() : null;
@@ -332,6 +339,7 @@
   }
 
   function deactivate() {
+    waitingRequest = null;
     cancelChange();
     clearHighlights();
     active = false;
@@ -370,6 +378,11 @@
     painted = false;
     programmaticScrollUntil = now() + 300;   // render() restores the scroll offset
     if (active && baseline) sync();
+    if (waitingRequest) {
+      var waiting = waitingRequest;
+      waitingRequest = null;
+      requestText(waiting.request, waiting.opts);
+    }
   });
 
   function sync() {

@@ -62,7 +62,7 @@ final class AppState: ObservableObject {
     }
 
     /// Read Aloud via Univocal (toolbar, Edit ▸ Read Aloud).
-    let readAloud = ReadAloudController()
+    let readAloud: ReadAloudController
 
     /// The one-time review ask and Help ▸ Rate PreviewMD….
     let reviewAsk = ReviewAskPresenter()
@@ -138,7 +138,9 @@ final class AppState: ObservableObject {
 
     /// True while a file is being read from disk or while the preview WebView is
     /// rendering it. The preview pane shows a spinner in its place.
-    @Published var isLoading: Bool = false
+    @Published var isLoading: Bool = false {
+        didSet { if oldValue, !isLoading { readAloud.documentDidLoad() } }
+    }
 
     /// True while the selected file's bytes are being read off the main thread.
     @Published private(set) var isReadingFile: Bool = false
@@ -261,9 +263,12 @@ final class AppState: ObservableObject {
     private var hasOpenedDocument = false
     private var launchObserver: NSObjectProtocol?
 
-    init() {
+    init(readAloud: ReadAloudController? = nil) {
+        self.readAloud = readAloud ?? ReadAloudController()
+        let readAloud = self.readAloud
         readAloud.documentTitle = { [weak self] in self?.selectedFile?.name }
         readAloud.hotkeySource = { [weak self] in self?.readAloudHotkeySource() ?? .noDocument }
+        readAloud.isDocumentLoading = { [weak self] in self?.isLoading ?? false }
         readAloud.startHotkeyIntegration()
         loadRecents()
         Self.migrateLegacyBookmark()

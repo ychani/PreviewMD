@@ -220,7 +220,7 @@ enum DropHandler {
     }
 }
 
-private struct PreviewPane: View {
+struct PreviewPane: View {
     @EnvironmentObject private var appState: AppState
 
     var body: some View {

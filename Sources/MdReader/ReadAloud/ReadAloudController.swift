@@ -113,6 +113,10 @@ final class ReadAloudController: ObservableObject {
 
     var hotkeySource: () -> HotkeySource = { .noDocument }
 
+    /// The selected document is still being read or rendered: the page shows
+    /// a placeholder, not its text. `documentDidLoad()` follows.
+    var isDocumentLoading: () -> Bool = { false }
+
     /// Why Read Aloud can't run yet: shown in the toolbar popover, which
     /// offers the download page.
     enum DownloadPrompt: Equatable {
@@ -170,8 +174,8 @@ final class ReadAloudController: ObservableObject {
     private var editor: (any ReadAloudEditorSurface)?
     nonisolated(unsafe) private var hotkeyTasks: [Task<Void, Never>] = []
 
-    /// How long the page may take to answer `requestText`.
-    static let textTimeout: Duration = .seconds(5)
+    /// How long a click waits for the page's text, loading included.
+    var textTimeout: Duration = .seconds(5)
     /// A hotkey read is declined (`busy`) when the page's text is not in
     /// hand this long before Univocal's `acceptedMs` deadline.
     static let hotkeyMargin: Duration = .milliseconds(150)
@@ -254,6 +258,11 @@ final class ReadAloudController: ObservableObject {
     /// The selected document changed (or closed).
     func documentDidChange() {
         stop()
+    }
+
+    /// The selected document's text is on the page now.
+    func documentDidLoad() {
+        askForText()
     }
 
     /// The view mode changed. Edit view has no preview to highlight, and
@@ -393,7 +402,6 @@ final class ReadAloudController: ObservableObject {
     }
 
     private func answerFromPreview(_ request: UnivocalReadRequest) {
-        guard bridge.webView != nil else { return decline(request, .busy, "noPreview") }
         endSession()
         awaitingClickOutcome = false
         requestCounter &+= 1
@@ -405,7 +413,7 @@ final class ReadAloudController: ObservableObject {
         observeConnection()
         // The page answers asynchronously: buy time first (SPEC §16.6).
         acceptTask = Task { [backend] in try? await backend.accept(request) }
-        bridge.requestText(request: textRequest, prefer: pendingPrefer)
+        askForText()
         let token = sessionToken
         Task { [weak self] in
             try? await Task.sleep(until: request.acceptedDeadline - Self.hotkeyMargin, clock: .continuous)
@@ -486,8 +494,8 @@ final class ReadAloudController: ObservableObject {
             // from the old one mean nothing here.
             highlightMode = mode
             textSource = nil
-            if let request = pendingRequest {
-                bridge.requestText(request: request, prefer: pendingPrefer)
+            if pendingRequest != nil {
+                askForText()
             } else if session != nil, editor == nil, let text = sessionText {
                 bridge.reattach(text: text, word: currentWord, sentence: currentSentence)
             }
@@ -532,21 +540,26 @@ final class ReadAloudController: ObservableObject {
 
     // MARK: - Sessions
 
+    /// Asks the page for the text the current attempt waits for. A page that
+    /// is still loading is asked at its `ready`, a document that is still
+    /// being read at `documentDidLoad()`; the attempt's timeout is the limit.
+    private func askForText() {
+        guard let request = pendingRequest, !isDocumentLoading() else { return }
+        bridge.requestText(request: request, prefer: pendingPrefer)
+    }
+
     private func start() {
-        guard bridge.webView != nil else {
-            status = .failed("Show the preview to read aloud")
-            return
-        }
         endSession()
         requestCounter &+= 1
         let request = requestCounter
         pendingRequest = request
         status = .starting(nil)
         observeConnection()
-        bridge.requestText(request: request)
+        askForText()
         let token = sessionToken
+        let timeout = textTimeout
         Task { [weak self] in
-            try? await Task.sleep(for: Self.textTimeout)
+            try? await Task.sleep(for: timeout)
             guard let self, token == self.sessionToken, self.pendingRequest == request else { return }
             self.endSession()
             self.status = .failed("The preview isn't ready")

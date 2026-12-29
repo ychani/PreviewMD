@@ -200,6 +200,37 @@ final class ReadAloudWebViewTests: XCTestCase {
         XCTAssertEqual(message, .error(code: "noContent", request: 9))
     }
 
+    /// `ready` is posted before the document renders: a request that comes in
+    /// between waits for the text instead of finding an empty page (NAR-1528).
+    func testRequestBeforeTheFirstRenderWaitsForIt() throws {
+        try loadShell()
+        try evaluate(ReadAloudBridge.requestTextJS(request: 4))
+        XCTAssertEqual(harness.messages, [])
+        try render("Hello there.")
+        let message = try waitForMessage(timeout: 10) { _ in true }
+        guard case .text(let text, _, 4, 0) = message else { return XCTFail("got \(message)") }
+        XCTAssertEqual(text, "Hello there.\n\n")
+        // Answered once.
+        try render("Hello again.")
+        XCTAssertEqual(harness.messages, [])
+    }
+
+    func testRequestBeforeTheFirstRenderEndsWithDeactivate() throws {
+        try loadShell()
+        try evaluate(ReadAloudBridge.requestTextJS(request: 4))
+        try evaluate(ReadAloudBridge.deactivateJS)
+        try render("Hello there.")
+        XCTAssertEqual(harness.messages, [])
+    }
+
+    func testRequestBeforeAnEmptyDocumentRendersReportsNoContent() throws {
+        try loadShell()
+        try evaluate(ReadAloudBridge.requestTextJS(request: 4))
+        try render("")
+        let message = try waitForMessage(timeout: 10) { _ in true }
+        XCTAssertEqual(message, .error(code: "noContent", request: 4))
+    }
+
     // MARK: Highlighting
 
     func testHighlightsWordAndSentenceWithoutTouchingTheDOM() throws {
