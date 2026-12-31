@@ -12,8 +12,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
   speaker icon labeled “Read Aloud.” Click it to get Univocal.
 
 ### Fixed
-- Read Aloud now works when you click it right after opening a document. It
-  could say “Show the preview to read aloud” while the preview was on screen.
+- With Univocal installed, Read Aloud could say “Show the preview to read aloud”
+  even when the preview was visible. This could happen right after opening a
+  document or after closing the last window you used. Both are fixed.
 
 ## [0.5.3] — 2026-12-04
 
