@@ -29,7 +29,7 @@
 # window and stays up, its Quick Look extension is registered and turned on,
 # and Space-style previews of a sample .md are drawn by it. Then the update,
 # and the same checks against the new version: the bundle on disk, the About
-# panel (read back from its screenshot), a launch that stays up with no crash
+# panel (read through Accessibility), a launch that stays up with no crash
 # report, exactly one Quick Look registration and it is the new one, still
 # turned on without anyone touching it, and a preview drawn by the new
 # extension process. Anything wrong fails the run (exit 1).
@@ -192,8 +192,11 @@ check_version() {
     step "$p: About says Version $v ($b)" guest '
         "$S/menuclick" PreviewMD PreviewMD "About PreviewMD" || exit 1
         sleep 2; shot '"$p"'-about'
-    failed "$p: About says Version $v ($b)" || step "$p: About screenshot reads Version $v ($b)" \
-        read_png "$SHARE/out/$OS/$FLOW/$p-about.png" "PreviewMD" "Version ${v//./\\.} \\($b\\)"
+    # Its text through Accessibility: the print is too small on macOS 13 to be
+    # read reliably off the screenshot (0.5.3 came back as 0.b.3).
+    failed "$p: About says Version $v ($b)" || step "$p: About reads Version $v ($b)" guest '
+        "$S/probe" texts PreviewMD > "$OUT/'"$p"'-about.txt"
+        grep -qF "Version '"$v ($b)"'" "$OUT/'"$p"'-about.txt" || { echo "it reads:"; head -c 1500 "$OUT/'"$p"'-about.txt"; exit 1; }'
 
     # Quick Look below runs with the app quit, as in Finder most of the time
     # (and with no About panel over the preview).
