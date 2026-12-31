@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 
 ## [Unreleased]
 
+## [0.5.4] — 2026-12-31
+
 ### Changed
 - If Univocal is missing or older than 0.3.29, the PreviewMD toolbar now shows a
   speaker icon labeled “Read Aloud.” Click it to get Univocal.

@@ -52,8 +52,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
-OLD_VERSION=0.5.2
-OLD_SHA=8e9b72c4a3773ea2ebe849ed3618a7d8eee8d7761f646181bd02e493901de253
+OLD_VERSION=0.5.3
+OLD_SHA=571b3c28a64bc8346cb57dcda6ae288b10821dd706eabafe486111a997a0ceb9
 OLD_URL="https://github.com/ychani/PreviewMD/releases/download/v$OLD_VERSION/PreviewMD-$OLD_VERSION.dmg"
 QL_ID=com.narnarlabs.previewmd.quicklook
 
