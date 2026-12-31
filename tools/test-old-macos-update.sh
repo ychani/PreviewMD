@@ -29,7 +29,7 @@
 # window and stays up, its Quick Look extension is registered and turned on,
 # and Space-style previews of a sample .md are drawn by it. Then the update,
 # and the same checks against the new version: the bundle on disk, the About
-# panel (read back from its screenshot), a launch that stays up with no crash
+# panel (read through Accessibility), a launch that stays up with no crash
 # report, exactly one Quick Look registration and it is the new one, still
 # turned on without anyone touching it, and a preview drawn by the new
 # extension process. Anything wrong fails the run (exit 1).
@@ -52,8 +52,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
-OLD_VERSION=0.5.2
-OLD_SHA=8e9b72c4a3773ea2ebe849ed3618a7d8eee8d7761f646181bd02e493901de253
+OLD_VERSION=0.5.3
+OLD_SHA=571b3c28a64bc8346cb57dcda6ae288b10821dd706eabafe486111a997a0ceb9
 OLD_URL="https://github.com/ychani/PreviewMD/releases/download/v$OLD_VERSION/PreviewMD-$OLD_VERSION.dmg"
 QL_ID=com.narnarlabs.previewmd.quicklook
 
@@ -113,7 +113,7 @@ VM="" RUN_PID=""
 # Every guest step gets 3 minutes: a dialog nobody can click must fail the
 # step, not hang the run.
 guest() {
-    perl -e 'alarm 180; exec @ARGV' tart exec "$VM" /bin/bash -c "
+    perl -e 'alarm shift; exec @ARGV' "${GUEST_SECONDS:-180}" tart exec "$VM" /bin/bash -c "
         export PATH=/opt/homebrew/bin:/usr/local/bin:\$PATH HOMEBREW_NO_AUTO_UPDATE=1 \
             HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
         S='/Volumes/My Shared Files/pmd'; OUT=\"\$S/out/$OS/$FLOW\"; L=\"\$HOME/pmd\"
@@ -172,7 +172,7 @@ check_version() {
             echo "NOTE: built from commit $c"
         fi
         codesign --verify --deep --strict "$APP" || exit 1
-        echo "NOTE: signed by $(codesign -dv "$APP" 2>&1 | sed -n "s/^Authority=//p" | head -1 | grep . || echo "ad-hoc (no Developer ID)")"'
+        echo "NOTE: signed by $(codesign -dvv "$APP" 2>&1 | sed -n "s/^Authority=//p" | head -1 | grep . || echo "ad-hoc (no Developer ID)")"'
 
     # A person opening it: a window must come up, and it must still be
     # running 20 s later with no crash report.
@@ -192,8 +192,11 @@ check_version() {
     step "$p: About says Version $v ($b)" guest '
         "$S/menuclick" PreviewMD PreviewMD "About PreviewMD" || exit 1
         sleep 2; shot '"$p"'-about'
-    failed "$p: About says Version $v ($b)" || step "$p: About screenshot reads Version $v ($b)" \
-        read_png "$SHARE/out/$OS/$FLOW/$p-about.png" "PreviewMD" "Version ${v//./\\.} \\($b\\)"
+    # Its text through Accessibility: the print is too small on macOS 13 to be
+    # read reliably off the screenshot (0.5.3 came back as 0.b.3).
+    failed "$p: About says Version $v ($b)" || step "$p: About reads Version $v ($b)" guest '
+        "$S/probe" texts PreviewMD > "$OUT/'"$p"'-about.txt"
+        grep -qF "Version '"$v ($b)"'" "$OUT/'"$p"'-about.txt" || { echo "it reads:"; head -c 1500 "$OUT/'"$p"'-about.txt"; exit 1; }'
 
     # Quick Look below runs with the app quit, as in Finder most of the time
     # (and with no About panel over the preview).
@@ -276,6 +279,7 @@ boot() {
     must "guest is macOS $(major_for "$OS")" guest '
         v=$(sw_vers -productVersion); echo "NOTE: guest runs macOS $v ($(uname -m))"
         [ "${v%%.*}" = '"$(major_for "$OS")"' ]'
+    must "test helper may see and click" helper_access_steps
     # Local copies: a share path has spaces, and the guest should not read
     # the DMGs over the share while installing.
     must "files copied into the guest" guest '
@@ -295,6 +299,36 @@ boot() {
             "$agent" -dict kScreenCaptureApprovalLastAlerted -date "$far" \
             kScreenCaptureApprovalLastUsed -date "$far" kScreenCapturePrivacyHintDate -date "$far" || exit 1
         killall replayd 2>/dev/null; true'
+}
+
+# The same grant as in tools/test-old-macos.sh: the macOS 13 image gives its
+# agent neither Accessibility nor Screen Recording, so the About panel could not
+# be opened and the Quick Look screenshot came out empty.
+helper_access_steps() {
+    # The macOS 13 image also wakes up in the past.
+    guest "sudo -n date -u $(date -u +%m%d%H%M%Y.%S) >/dev/null" || return 1
+    guest '"$S/probe" access' >/dev/null 2>&1 && return 0
+    guest '
+        agent=$(realpath "$(ps -axo comm= | grep -m1 "/tart-guest-agent$")") || { echo "tart-guest-agent not found running"; exit 1; }
+        cp "$agent" /tmp/agent && codesign -s - -f -i tart-guest-agent /tmp/agent 2>/dev/null || exit 1
+        sudo -n cp /tmp/agent "$agent.new" && sudo -n mv -f "$agent.new" "$agent" || exit 1
+        for client in "$agent" /opt/homebrew/bin/tart-guest-agent; do
+            for service in kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceScreenCapture; do
+                sudo -n sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access
+                    (service, client, client_type, auth_value, auth_reason, auth_version, flags)
+                    VALUES (\"$service\", \"$client\", 1, 2, 4, 1, 0)" || exit 1
+            done
+        done
+        sudo -n killall tccd; true' || return 1
+    # Restarting the agent cuts this very connection.
+    GUEST_SECONDS=10 guest 'launchctl kickstart -k "gui/$(id -u)/org.cirruslabs.tart-guest-agent"' >/dev/null 2>&1
+    local ok=0
+    for _ in $(seq 20); do   # three in a row: tccd may answer yes while it restarts
+        if GUEST_SECONDS=10 guest '"$S/probe" access' >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
+        [ "$ok" = 3 ] && { echo "NOTE: granted to the test agent in this VM"; return 0; }
+        sleep 1
+    done
+    guest '"$S/probe" access'; return 1
 }
 
 dmg_install() {   # dmg_install <dmg in the guest's files>: what Finder does on a drag
@@ -448,6 +482,7 @@ step "shared folder staged" bash -c '
     # Window owners and sizes need no Screen Recording grant.
     swiftc -O -target arm64-apple-macos13.0 "$3/tools/old-macos/winlist.swift" -o "$1/winlist"
     swiftc -O -target arm64-apple-macos13.0 "$3/tools/old-macos/menuclick.swift" -o "$1/menuclick"
+    swiftc -O -target arm64-apple-macos13.0 "$3/tools/old-macos/probe.swift" -o "$1/probe"
     swiftc -O "$3/tools/old-macos/ocr.swift" -o "$2/tools/ocr"' _ "$SHARE" "$WORK" "$ROOT"
 failed "shared folder staged" && BLOCKED=1
 HOST_BLOCKED=$BLOCKED
