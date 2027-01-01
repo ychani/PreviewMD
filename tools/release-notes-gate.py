@@ -21,9 +21,11 @@ A result is one line in a comment by Product QA on the release's ticket:
 
   TEST: notes <id> <headline> | asked on: signed | ran on: signed <version> sha256 <sha256> | by: Product QA | did: <what was done as a customer> | evidence: <link> | result: PASS
 
-or "result: FAIL", or "result: NOT CLEARED: <what was not tested>". Product QA's
-newest line for an entry counts. The ticket is read from Paperclip each time and
-the author is the account that posted the comment, never the name after "by:".
+or "result: FAIL", or "result: NOT CLEARED: <what was not tested>". The evidence
+link is https://..., /NAR/... or, for a file uploaded to a ticket,
+/api/attachments/<id>/content. Product QA's newest line for an entry counts. The
+ticket is read from Paperclip each time and the author is the account that posted
+the comment, never the name after "by:".
 Without Paperclip nothing can be checked, so nothing is published.
 
 Only Yun can accept a gap: a comment by Yun on that ticket, newer than Product
@@ -58,7 +60,8 @@ LINKS = {
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 # The first-open gate opens every DMG on the oldest macOS, which is this line.
 FLOOR = re.compile(r"Requires macOS \d+(\.\d+)? or later\.")
-LINK = re.compile(r"https?://[^\s<>]+|/NAR/[^\s<>]+")
+LINK = re.compile(r"https?://[^\s<>]+|/NAR/[^\s<>]+|/api/attachments/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/content\b")
+LINKS_THAT_COUNT = "https://..., /NAR/... or /api/attachments/<id>/content"
 
 
 class Refused(Exception):
@@ -229,7 +232,7 @@ def result(parts, version, sha):
     if len(d.get("did", "")) < 10 or d["did"].startswith("<"):
         return "PASS without what was done as a customer (did:)", d
     if not LINK.search(d.get("evidence", "")):
-        return "PASS without a link to the evidence (evidence:)", d
+        return f"PASS without a link to the evidence (evidence:). Links that count: {LINKS_THAT_COUNT}", d
     return "PASS", d
 
 
@@ -311,7 +314,8 @@ def template(dmg, changelog=None):
     app, version, sha = release(dmg)
     if changelog is None:
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    print(f"{app} {version}: Product QA posts one line per entry on the release's ticket.\n")
+    print(f"{app} {version}: Product QA posts one line per entry on the release's ticket.\n"
+          f"Evidence links that count: {LINKS_THAT_COUNT}\n")
     for i, text in wanted_entries(app, version, changelog):
         print(f"{text}\n\nTEST: notes {i} {headline(text)} | asked on: signed | ran on: signed {version} sha256 {sha} | "
               "by: Product QA | did: <what you did as a customer> | evidence: <link> | result: <PASS, FAIL or NOT CLEARED: what>\n")
@@ -365,11 +369,16 @@ def self_test():
         post(line(1), agent="the-builder"); run("not posted by Product QA")
         post(line(1), **yun); run("not posted by Product QA")                # nor a PASS by Yun
         post(line(1)); assert run().count("PASS by Product QA") == 3
+        upload = "/api/attachments/0b6f3c1e-8a52-4d0e-9c77-5d2f1e6a9b04/content"
+        post(line(1, ev=f"[shot]({upload})")); run()                        # an uploaded file
+        post(line(1, ev=upload)); run()
         post(line(1, "FAIL")); run("result is FAIL")                        # the newest counts
         post(line(1, "NOT CLEARED: Chrome")); run("NOT CLEARED: Chrome")
         for bad, why in ((line(1, "PASS except Edge"), "unreadable result"), (line(1, "pass"), "unreadable result"),
                          (line(1, did="<what you did as a customer>"), "without what was done"), (line(1, did=""), "without what was done"),
                          (line(1, ev="<link>"), "without a link"), (line(1, ev="saw it"), "without a link"),
+                         (line(1, ev="saw it"), "count: " + LINKS_THAT_COUNT), (line(1, ev="/api/attachments/<id>/content"), "without a link"),
+                         (line(1, ev="/api/attachments/shot.png"), "without a link"), (line(1, ev=upload[:-8]), "without a link"),
                          (line(1, ran="dev 1.0.2"), "is not \"signed 1.0.2"), (line(1, ran="signed 1.0.1"), "is not \"signed 1.0.2")):
             post(bad); run(why)
         post(gap, agent="the-builder"); run("is not")   # no agent can accept a gap
