@@ -2,8 +2,8 @@
 # On each release: bump `version`, then set `sha256` to the output of
 #   shasum -a 256 dist/PreviewMD-<version>.dmg
 cask "previewmd" do
-  version "0.5.3"
-  sha256 "571b3c28a64bc8346cb57dcda6ae288b10821dd706eabafe486111a997a0ceb9"
+  version "0.5.4"
+  sha256 "538f44b791908f762e156948934684d1c24fe53b35ee41008a109e1c54a2d5d9"
 
   url "https://github.com/ychani/PreviewMD/releases/download/v#{version}/PreviewMD-#{version}.dmg"
   name "PreviewMD"
